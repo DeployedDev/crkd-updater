@@ -1,24 +1,27 @@
 # CRKD Guitar Firmware Updater for Linux
 
-Updates the firmware of the CRKD Multi-platform guitar controller and its wireless receiver from Linux, with a graphical or a command-line tool. It ships no firmware of its own: you give it CRKD's official Multi-platform guitar updater for Windows (e.g. `crkd-guitar-multi-updater-v3.3.exe`), and it takes the firmware from there. The PlayStation and Xbox guitars have experimental, untested support in the command-line tool only; see [PlayStation and Xbox guitars](#playstation-and-xbox-guitars-experimental-untested).
+Updates the firmware of the CRKD Multi-platform guitar controller and its wireless receiver from Linux, with a graphical or a command-line tool. It doesn't include any firmware, but extracts it from the official Windows installers.
 
-It has been tested with the v3.3 updater on a Multi-platform guitar (product ID `P26_14F5_001H`) and its wireless receiver (`JTA_5DL09_001D`). Both flashed successfully and restarted into working firmware, and the guitar protocol matches a USB capture of the official updater byte for byte. A failed flash should leave the device in USB boot mode, where you can retry, but there is no guarantee.
+The PlayStation and Xbox guitars have experimental, untested support in the command-line tool only; see [PlayStation and Xbox guitars](#playstation-and-xbox-guitars-experimental-untested).
 
-This is an unofficial, third-party tool. It is not made, endorsed or supported by CRKD, and is not affiliated with CRKD in any way; it was written independently by studying CRKD's public Windows updaters. Use it at your own risk. If something goes wrong, CRKD's official updater on Windows is the supported way to recover. CRKD, PlayStation and Xbox are trademarks of their respective owners.
+It has been tested with the v3.3 firmware on a Multi-platform guitar and its wireless receiver. A failed flash should leave the device in USB boot mode where you can retry, but there is no guarantee.
+
+> [!WARNING]
+> **This is an unofficial, third-party tool.** It is not made, endorsed or supported by CRKD, and is not affiliated with CRKD in any way; it was written independently by studying CRKD's public Windows updaters. Use it at your own risk. If something goes wrong, CRKD's official updater on Windows is the supported way to recover. CRKD, PlayStation and Xbox are trademarks of their respective owners.
 
 ## Usage
 
-Download the x86_64 Linux archive from the latest [GitHub release](../../releases) and unpack it. It holds both tools (`crkd-updater-gui` and `crkd-updater`), the udev rule, this README and the license, and the commands below are run from the unpacked directory. To build from source instead, run
+Download the x86_64 Linux archive from the latest [GitHub release](../../releases) and unpack it. To build from source instead, run
 
 ```sh
 cargo build --release
 ```
 
-and take the tools from `target/release/` and the udev rule from `contrib/`.
+and take the tools from `target/release/`.
 
 ### Device access
 
-Both tools need read/write access to the device node. Either run them as root (`sudo`; awkward for the GUI on Wayland), or install the udev rule once, which gives the logged-in user access while a device is in update mode:
+Both tools need read/write access to the device node. Either run the CLI as root (not recommended) or install the udev rule:
 
 ```sh
 sudo cp 70-crkd-updater.rules /etc/udev/rules.d/
@@ -29,16 +32,14 @@ If a device is already plugged in, replug it.
 
 ### Putting a device into update mode
 
-These are the instructions from the official app:
-
 - **Guitar:**
   1. Power the guitar off by holding the CRKD Home button for 10 s.
   2. Plug the USB-A end of the cable into the PC.
-  3. Hold **Menu** and plug the USB-C end into the guitar.
-  4. Release Menu once it is detected.
+  3. Hold **Menu**/**Start** and plug the USB-C end into the guitar.
+  4. Release the button once it is detected.
 - **Receiver:** hold **Sync** while you plug it in.
 
-In update mode the device shows up as a USB mass-storage device (`/dev/sgN` / `/dev/sdX`), and the tools find it on their own.
+In update mode the device shows up as a USB mass-storage device (`/dev/sgN` or `/dev/sdX`).
 
 ### Graphical updater
 
@@ -52,25 +53,28 @@ In update mode the device shows up as a USB mass-storage device (`/dev/sgN` / `/
 ./crkd-updater-gui [crkd-guitar-multi-updater-v3.3.exe]
 ```
 
-Choose the official updater .exe. You can skip this by passing it as an argument, and it is picked up automatically if it is the only one in the current directory. Then put the guitar, the receiver, or both into update mode and plug them in.
+Choose the official updater .exe file, then put the guitar, the receiver, or both into update mode and plug them in.
 
-The GUI identifies each device it detects without writing anything: it starts the RAM loader, authenticates and reads the product ID. It then lists each device as a guitar or receiver and offers to update the one you select. It refuses to continue while a device is still being identified or could not be identified or opened, or when two guitars or two receivers are connected, and it has no product-ID override. An identified device stays in RAM-loader mode, so replug it if you decide not to update it.
+The GUI identifies each device it detects and offers to update the one you select.
 
 ### Command line
 
 ```sh
-B=./crkd-updater
-
-$B info    crkd-guitar-multi-updater-v3.3.exe           # list firmware in the .exe
-$B extract crkd-guitar-multi-updater-v3.3.exe -o out    # dump decrypted parts
-$B probe   crkd-guitar-multi-updater-v3.3.exe           # connect, read status; writes nothing
-$B flash   crkd-guitar-multi-updater-v3.3.exe           # update the guitar
-$B flash   crkd-guitar-multi-updater-v3.3.exe --target dongle
+# list firmware in the .exe
+./crkd-updater info    crkd-guitar-multi-updater-v3.3.exe
+# extract firmware files
+./crkd-updater extract crkd-guitar-multi-updater-v3.3.exe -o out
+# connect and read status
+./crkd-updater probe   crkd-guitar-multi-updater-v3.3.exe
+# update the guitar
+./crkd-updater flash   crkd-guitar-multi-updater-v3.3.exe
+# update the wireless receiver
+./crkd-updater flash   crkd-guitar-multi-updater-v3.3.exe --target dongle
 ```
 
 Options (`--yes` and `--force` apply to `flash` only):
 
-- `--device`: choose the device node yourself (e.g. `/dev/sg2`) instead of having the tool find it through sysfs.
+- `--device`: specify a device (e.g. `/dev/sg2`)
 - `--wait <s>`: how long to wait for the device to appear (default 120 s).
 - `-v`: print every command sent.
 - `--yes`: skip the confirmation prompt.
@@ -78,7 +82,7 @@ Options (`--yes` and `--force` apply to `flash` only):
 
 ### After updating a guitar
 
-The guitar body carries the new fret neck firmware and installs it into the neck itself. After a guitar update (not a receiver), both tools list the steps from [CRKD's v3 update guide](https://crkd.gg/blogs/news/v3-guitar-controller-firmware-update-multi-platform-xbox-editions):
+The guitar body carries the new fret neck firmware and installs it into the neck itself. After a guitar update, follow the steps from [CRKD's v3 update guide](https://crkd.gg/blogs/news/v3-guitar-controller-firmware-update-multi-platform-xbox-editions):
 
 1. Let the guitar start up normally on its new firmware, so the body can detect which neck (OG or SOLO) is attached.
 2. Power the guitar off, then unplug the USB-C cable and the wireless receiver.
@@ -97,10 +101,14 @@ CRKD's console updaters (`crkd-guitar-ps-updater-*.exe`, `crkd-guitar-xbox-updat
 Only the command-line tool supports them, and `probe` and `flash` refuse to run without `--untested`:
 
 ```sh
-$B info  crkd-guitar-xbox-updater-v3.2.exe                     # variants, chips and images
-$B probe crkd-guitar-xbox-updater-v3.2.exe --untested          # ID query only; writes nothing
-$B flash crkd-guitar-xbox-updater-v3.2.exe --untested          # guitar
-$B flash crkd-guitar-xbox-updater-v3.2.exe --untested --target dongle
+# variants, chips and images
+./crkd-updater info  crkd-guitar-xbox-updater-v3.2.exe
+ # ID query only; writes nothing
+./crkd-updater probe crkd-guitar-xbox-updater-v3.2.exe --untested
+# guitar
+./crkd-updater flash crkd-guitar-xbox-updater-v3.2.exe --untested
+# receiver
+./crkd-updater flash crkd-guitar-xbox-updater-v3.2.exe --untested --target dongle
 ```
 
 Put the device into update mode the same way as the Multi-platform guitar; see [Putting a device into update mode](#putting-a-device-into-update-mode).
