@@ -461,12 +461,10 @@ mod tests {
         }
     }
 
-    fn image() -> Option<Image> {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../crkd-guitar-ps-updater-v2.4.0.exe");
-        let data = std::fs::read(p).ok()?;
-        let pkg = HjzPackage::from_exe(&data).ok()?;
-        pkg.image(0x376).cloned()
+    /// A made-up image (9 chunks, chunk 3 deferred), so these tests run
+    /// without CRKD's updaters.
+    fn image() -> Image {
+        crate::hjz::synthetic_image(0x376, 9, 3)
     }
 
     fn commands(sent: &[Report]) -> Vec<(u8, u32)> {
@@ -478,7 +476,7 @@ mod tests {
 
     #[test]
     fn v2_sequence() {
-        let Some(img) = image() else { return };
+        let img = image();
         let (n, m) = (img.chunk_count(), img.deferred_chunk());
         let mut f = Fake {
             img: img.clone(),
@@ -512,7 +510,7 @@ mod tests {
 
     #[test]
     fn v1_sequences() {
-        let Some(img) = image() else { return };
+        let img = image();
         let n = img.chunk_count() as usize;
         for (version, last, fin) in [(0x0101, false, 0x11), (0x0100, true, 0x12)] {
             let mut f = Fake {
@@ -542,7 +540,7 @@ mod tests {
 
     #[test]
     fn wrong_chip_is_refused() {
-        let Some(img) = image() else { return };
+        let img = image();
         let mut other = img.raw.clone();
         other[0] ^= 1;
         let fake_img = Image {

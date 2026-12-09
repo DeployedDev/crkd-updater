@@ -584,7 +584,7 @@ mod tests {
 
     /// The FC85 payload the official updater sent in a USB capture.
     #[test]
-    fn auth_blob_matches_official_updater() {
+    fn exe_auth_blob_matches_official_updater() {
         let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../crkd-guitar-multi-updater-v3.3.exe");
         let Ok(data) = std::fs::read(&exe) else {

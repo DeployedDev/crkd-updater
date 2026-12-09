@@ -302,6 +302,41 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Build a valid image from made-up data, for tests that must not depend
+/// on CRKD's updaters. `chunks` chunks of 0x400 bytes; chunk `deferred` is
+/// written last.
+#[cfg(test)]
+pub(crate) fn synthetic_image(id: u32, chunks: u32, deferred: u32) -> Image {
+    let chunk = 0x400u32;
+    let payload: Vec<u8> = (0..chunks * chunk)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let table: Vec<u32> = payload
+        .chunks(chunk as usize)
+        .map(|c| c.iter().map(|&b| b as u32).sum())
+        .collect();
+    let mut raw = vec![0u8; 0x40];
+    for (off, v) in [
+        (0x00, id),
+        (0x04, 0x123),
+        (0x08, chunks * chunk),
+        (0x0c, chunk),
+        (0x10, 0),
+        (0x14, deferred * chunk + 0x10),
+        (0x18, table.iter().sum()),
+    ] {
+        raw[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    for t in &table {
+        raw.extend_from_slice(&t.to_le_bytes());
+    }
+    raw.extend_from_slice(&payload);
+    raw.resize(raw.len().next_multiple_of(16), 0);
+    let md5 = Md5::digest(&raw);
+    raw.extend_from_slice(&md5);
+    Image::parse(&raw, 0).expect("synthetic image must be valid")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,8 +350,11 @@ mod tests {
         .ok()
     }
 
+    // Tests named exe_* need CRKD's updaters next to the workspace and skip
+    // themselves without them; CI filters them out by name.
+
     #[test]
-    fn parses_console_updaters() {
+    fn exe_parses_console_updaters() {
         for (exe, ps_chips) in [
             ("crkd-guitar-ps-updater-v2.4.0.exe", 3),
             ("crkd-guitar-xbox-updater-v3.2.exe", 2),
@@ -365,12 +403,40 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_image_layout() {
+        // 9 chunks: the table ends off a 16-byte boundary, so there is
+        // padding before the MD5, as in most real images.
+        let img = synthetic_image(0x378, 9, 3);
+        assert_eq!((img.chunk_count(), img.deferred_chunk()), (9, 3));
+        assert_eq!(
+            img.raw.len(),
+            (0x40 + 4 * 9 + 9 * 0x400usize).next_multiple_of(16) + 16
+        );
+        assert_eq!(img.chunk(0)[0], img.raw[0x40 + 4 * 9]);
+        let sum: u32 = img.chunk(5).iter().map(|&b| b as u32).sum();
+        assert_eq!(img.checksum(5), sum);
+    }
+
+    #[test]
+    fn finds_images_among_other_data() {
+        let a = synthetic_image(0x3b0, 9, 3);
+        let b = synthetic_image(0x377, 4, 0);
+        let mut data = vec![0x55u8; 1000];
+        data.extend_from_slice(&a.raw);
+        data.extend_from_slice(&[0xaa; 12]);
+        data.extend_from_slice(&b.raw);
+        data.extend_from_slice(&[0x11; 300]);
+        let found = find_images(&data);
+        assert_eq!(
+            found.iter().map(|i| i.id()).collect::<Vec<_>>(),
+            [0x3b0, 0x377]
+        );
+        assert_eq!(found[0].file_offset, 1000);
+    }
+
+    #[test]
     fn rejects_corrupt_image() {
-        let Some(data) = load("crkd-guitar-ps-updater-v2.4.0.exe") else {
-            return;
-        };
-        let img = find_images(&data).remove(0);
-        let mut raw = img.raw.clone();
+        let mut raw = synthetic_image(0x376, 9, 3).raw;
         let last = raw.len() - 17;
         raw[last] ^= 1;
         assert!(Image::parse(&raw, 0).is_none());

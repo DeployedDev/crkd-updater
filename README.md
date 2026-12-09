@@ -169,6 +169,14 @@ The code is in `crates/crkd-core/src/hjz.rs` (firmware), `hjz_proto.rs` (protoco
 - Only the br23 / AC695x loader is wired up, which is the chip both images target.
 - PlayStation and Xbox guitar support is untested (see below), and the GUI does not offer it.
 
+## Development
+
+```sh
+cargo test --workspace
+```
+
+Tests named `exe_*` check against CRKD's official updaters. To run them, place `crkd-guitar-multi-updater-v3.3.exe`, `crkd-guitar-ps-updater-v2.4.0.exe` and `crkd-guitar-xbox-updater-v3.2.exe` in the workspace root; they skip themselves when the files are missing. The files are git-ignored, since they contain vendor firmware. CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, clippy with warnings as errors, and the tests other than `exe_*`.
+
 ## License
 
 Copyright (C) 2026 the crkd-updater contributors.
