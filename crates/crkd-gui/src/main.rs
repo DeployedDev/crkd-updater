@@ -398,7 +398,7 @@ impl App {
                 .style(text::success)
                 .into()
         } else {
-            text("Choose the official CRKD updater .exe to take the firmware from.").into()
+            text("Choose an official CRKD updater .exe file.").into()
         };
         let browse_hint: Element<_> = if self.devices.is_empty() {
             space().into()
@@ -472,14 +472,13 @@ impl App {
         // 3. Update.
         let problem: Option<String> = match self.readiness() {
             Readiness::Duplicate(t) => Some(format!(
-                "More than one {} is in update mode. Unplug all but one; nothing will be done until then.",
+                "More than one {} is in update mode. Unplug all but one to continue.",
                 t.to_string().to_lowercase()
             )),
-            Readiness::Failed => Some(
-                "A device could not be used (see above). Unplug it; nothing will be done until then."
-                    .into(),
-            ),
-            Readiness::NoFirmware | Readiness::NoDevice | Readiness::Identifying
+            Readiness::Failed => Some("A device could not be used (see above).".into()),
+            Readiness::NoFirmware
+            | Readiness::NoDevice
+            | Readiness::Identifying
             | Readiness::Ready => None,
         };
         let candidate = self.flash_candidate();
