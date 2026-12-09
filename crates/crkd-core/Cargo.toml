@@ -1,6 +1,6 @@
 [package]
 name = "crkd-core"
-description = "Firmware extraction and JieLi USB-boot flashing for CRKD controllers"
+description = "Firmware extraction and JieLi USB-boot flashing for CRKD guitar controllers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

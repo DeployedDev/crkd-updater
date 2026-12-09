@@ -1,5 +1,5 @@
 //! JieLi USB-boot ("UBOOT1.00") upgrade protocol, as implemented by the
-//! vendor DLL shipped inside the CRKD updater.
+//! vendor DLL shipped inside the CRKD guitar updater.
 
 use crate::jl::{crc8_maxim, crc16, cstr, enc, u16le, u32le};
 use crate::scsi::{Data, ScsiDevice};

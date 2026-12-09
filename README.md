@@ -1,6 +1,8 @@
 # crkd-updater
 
-A Linux firmware updater for CRKD guitar controllers and their wireless receivers. These devices use a JieLi AC695x chip. The tool does not ship any firmware. It takes it from an official CRKD updater, e.g. `crkd-guitar-multi-updater-v3.3.exe`.
+A Linux firmware updater for the CRKD Multi-platform guitar controller and its wireless receiver. These devices use a JieLi AC695x chip. The tool does not ship any firmware. It takes it from an official CRKD Multi-platform guitar updater, e.g. `crkd-guitar-multi-updater-v3.3.exe`.
+
+**The PlayStation and Xbox guitars are not supported.** Their updaters (e.g. `crkd-guitar-ps-updater-v2.4.0.exe`, `crkd-guitar-xbox-updater-v3.2.exe`) contain no JieLi firmware. They update the guitar over USB HID through a different vendor library (`HJZAppDLL`), probably for a different chip. Both tools recognise these updaters and say they are unsupported.
 
 > **Status:** tested with the v3.3 updater on a CRKD Multi-platform guitar (product ID `P26_14F5_001H`) and its wireless receiver (`JTA_5DL09_001D`). Both flashed successfully and restarted into working firmware. The guitar protocol also matches a USB capture of the official updater byte for byte. A failed flash should leave the device in USB boot mode, where you can retry, but there is no guarantee.
 
@@ -137,6 +139,7 @@ As a safety check, the device's product ID must be one the official app accepts 
 ## Limitations
 
 - Only the br23 / AC695x loader is wired up, which is the chip both images target.
+- Only Multi-platform updaters are supported; the PlayStation and Xbox updaters use an unrelated HID-based update method (see above). Supporting them would mean reverse-engineering that protocol, ideally from a USB capture of the official updater.
 
 ## License
 
@@ -144,4 +147,4 @@ Copyright (C) 2026 the crkd-updater contributors.
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE) for the full text.
 
-This license covers this project's code only. The firmware and RAM loaders it extracts from the official CRKD updater belong to their owners and are not covered by it.
+This license covers this project's code only. The firmware and RAM loaders it extracts from the official CRKD guitar updater belong to their owners and are not covered by it.

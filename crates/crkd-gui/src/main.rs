@@ -19,7 +19,7 @@ use std::time::Duration;
 
 fn main() -> iced::Result {
     iced::application(App::new, App::update, App::view)
-        .title("CRKD Firmware Updater")
+        .title("CRKD Guitar Firmware Updater")
         .subscription(App::subscription)
         .window_size((680.0, 600.0))
         .run()
@@ -202,7 +202,7 @@ impl App {
                 }
                 return Task::perform(
                     rfd::AsyncFileDialog::new()
-                        .set_title("Choose an official CRKD updater")
+                        .set_title("Choose an official CRKD guitar updater")
                         .add_filter("Windows executable", &["exe"])
                         .pick_file(),
                     |f| Message::Picked(f.map(|h| h.path().to_path_buf())),
@@ -398,7 +398,7 @@ impl App {
                 .style(text::success)
                 .into()
         } else {
-            text("Choose an official CRKD updater .exe file.").into()
+            text("Choose an official CRKD guitar updater .exe file.").into()
         };
         let browse_hint: Element<_> = if self.devices.is_empty() {
             space().into()

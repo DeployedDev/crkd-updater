@@ -1,5 +1,5 @@
-//! Core of the CRKD firmware updater: extracts firmware from an official
-//! CRKD updater executable and flashes it to a JieLi AC695x device in
+//! Core of the CRKD guitar firmware updater: extracts firmware from an
+//! official CRKD guitar updater executable and flashes it to a JieLi AC695x device in
 //! USB-boot mode over Linux SCSI generic (SG_IO).
 //!
 //! Most users only need [`updater`]; the other modules expose the lower

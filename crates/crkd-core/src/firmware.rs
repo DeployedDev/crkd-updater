@@ -1,5 +1,5 @@
 //! Extraction of firmware (UFW containers) and the JieLi RAM loader from an
-//! official CRKD updater executable, plus preparation of the flash image
+//! official CRKD guitar updater executable, plus preparation of the flash image
 //! exactly as the vendor upgrade DLL does it.
 
 use crate::jl::{self, crc16, cstr, enc, enc_copy, u16le, u32le};
@@ -504,6 +504,10 @@ pub fn loader_for_chip(chip: &str) -> Option<(u32, u32)> {
     }
 }
 
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
 /// Everything recovered from an updater executable.
 pub struct Package {
     pub ufws: Vec<Ufw>,
@@ -514,7 +518,14 @@ impl Package {
     pub fn from_exe(data: &[u8]) -> Result<Package> {
         let ufws = find_ufws(data);
         if ufws.is_empty() {
-            bail!("no JieLi UFW firmware found in the file");
+            if contains(data, b"HJZAppDLL") {
+                bail!(
+                    "this is a CRKD guitar updater for the PlayStation or Xbox model, which is not supported. \
+                     These use a different, HID-based update method; only the Multi-platform \
+                     guitar and its wireless receiver are supported"
+                );
+            }
+            bail!("no JieLi UFW firmware found in the file; is it a CRKD Multi-platform updater?");
         }
         // Locate embedded PE images carrying LOADER resources (the vendor DLL).
         let mut loaders = Vec::new();

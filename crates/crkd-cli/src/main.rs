@@ -1,5 +1,5 @@
 //! Command-line firmware updater for CRKD guitar controllers (JieLi AC695x
-//! based), using an official CRKD updater .exe as the source of the firmware.
+//! based), using an official CRKD guitar updater .exe as the source of the firmware.
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
