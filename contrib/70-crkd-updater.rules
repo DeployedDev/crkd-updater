@@ -1,0 +1,4 @@
+# Let the logged-in user open a JieLi device in USB boot mode (SCSI model
+# "UBOOT1.00"), so crkd-updater and crkd-updater-gui run without root.
+SUBSYSTEM=="scsi_generic", ATTRS{model}=="UBOOT1.00*", TAG+="uaccess"
+SUBSYSTEM=="block", ATTRS{model}=="UBOOT1.00*", TAG+="uaccess"

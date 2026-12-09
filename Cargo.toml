@@ -1,11 +1,17 @@
-[package]
-name = "crkd-updater"
+[workspace]
+members = ["crates/crkd-core", "crates/crkd-cli", "crates/crkd-gui"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
+[workspace.dependencies]
+crkd-core = { path = "crates/crkd-core" }
 aes = "0.8"
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 getrandom = "0.2"
 libc = "0.2.191"
+iced = { version = "0.14", features = ["smol"] }
+rfd = "0.17"

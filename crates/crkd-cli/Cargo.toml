@@ -1,0 +1,14 @@
+[package]
+name = "crkd-cli"
+description = "Command-line firmware updater for CRKD guitar controllers"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "crkd-updater"
+path = "src/main.rs"
+
+[dependencies]
+crkd-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true

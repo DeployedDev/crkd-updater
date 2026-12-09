@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn auth_blob_matches_official_updater() {
         let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("crkd-guitar-multi-updater-v3.3.exe");
+            .join("../../crkd-guitar-multi-updater-v3.3.exe");
         let Ok(data) = std::fs::read(&exe) else {
             eprintln!("skipping: {} not present", exe.display());
             return;

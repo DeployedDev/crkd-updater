@@ -4,18 +4,50 @@ A Linux firmware updater for CRKD guitar controllers and their wireless receiver
 
 > **Status:** tested with the v3.3 updater on a CRKD Multi-platform guitar (product ID `P26_14F5_001H`) and its wireless receiver (`JTA_5DL09_001D`). Both flashed successfully and restarted into working firmware. The guitar protocol also matches a USB capture of the official updater byte for byte. A failed flash should leave the device in USB boot mode, where you can retry, but there is no guarantee.
 
+## Layout
+
+The project is a Cargo workspace with three crates:
+
+- `crates/crkd-core`: the library. Firmware extraction, ciphers, the SCSI transport, the protocol, and a high-level `updater` module (`connect` → `check_product` → `plan` → `write` → `restart`) that both front ends use.
+- `crates/crkd-cli`: the command-line tool, `crkd-updater`.
+- `crates/crkd-gui`: a graphical updater built with iced, `crkd-updater-gui`.
+
 ## Usage
 
 ```sh
 cargo build --release
+```
+
+### Graphical updater
+
+```sh
+./target/release/crkd-updater-gui [crkd-guitar-multi-updater-v3.3.exe]
+```
+
+Choose the official updater .exe (it is picked up automatically if one is in the current directory, or given as an argument), choose the guitar or the wireless receiver, and put the device into update mode. **Check device** connects and reads the device's status without writing anything; **Update firmware** asks for confirmation, then flashes and shows progress.
+
+### Command line
+
+```sh
 B=./target/release/crkd-updater
 
 $B info    crkd-guitar-multi-updater-v3.3.exe           # list firmware in the .exe
 $B extract crkd-guitar-multi-updater-v3.3.exe -o out    # dump decrypted parts
-sudo $B probe crkd-guitar-multi-updater-v3.3.exe        # connect, read status; writes nothing
-sudo $B flash crkd-guitar-multi-updater-v3.3.exe        # update the guitar
-sudo $B flash crkd-guitar-multi-updater-v3.3.exe --target dongle
+$B probe   crkd-guitar-multi-updater-v3.3.exe           # connect, read status; writes nothing
+$B flash   crkd-guitar-multi-updater-v3.3.exe           # update the guitar
+$B flash   crkd-guitar-multi-updater-v3.3.exe --target dongle
 ```
+
+### Device access
+
+Both tools need read/write access to the device node. Either run them as root (`sudo`; awkward for the GUI on Wayland), or install the udev rule once, which gives the logged-in user access while a device is in update mode:
+
+```sh
+sudo cp contrib/70-crkd-updater.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+Then replug the device.
 
 **Putting the device into update mode** (instructions from the official app):
 
@@ -26,9 +58,9 @@ sudo $B flash crkd-guitar-multi-updater-v3.3.exe --target dongle
   4. Release Menu once it is detected.
 - **Receiver:** hold **Sync** while you plug it in.
 
-In update mode the device shows up as a USB mass-storage device. Its SCSI model is `UBOOT1.00`, and it appears as `/dev/sgN` / `/dev/sdX`. The tool finds it through sysfs; pass `--device` to choose one yourself. It needs root, or read/write access to that node.
+In update mode the device shows up as a USB mass-storage device. Its SCSI model is `UBOOT1.00`, and it appears as `/dev/sgN` / `/dev/sdX`. The tool finds it through sysfs; pass `--device` to choose one yourself.
 
-**Options:**
+**Command-line options:**
 
 - `--device`: choose the device node yourself.
 - `--wait <s>`: how long to wait for the device to appear.
@@ -38,7 +70,7 @@ In update mode the device shows up as a USB mass-storage device. Its SCSI model 
 
 ## How it works
 
-### Firmware extraction (`src/firmware.rs`)
+### Firmware extraction (`crates/crkd-core/src/firmware.rs`)
 
 The updater is a Tauri app. It embeds two JieLi **UFW** containers (guitar and receiver) and a JieLi upgrade DLL. The tool finds the containers by scanning for a valid UFW header.
 
@@ -68,7 +100,7 @@ The updater is a Tauri app. It embeds two JieLi **UFW** containers (guitar and r
 
 The receiver image is chosen from the layout the device reports.
 
-### Protocol (`src/proto.rs`, `src/scsi.rs`)
+### Protocol (`crates/crkd-core/src/proto.rs`, `scsi.rs`)
 
 It uses vendor SCSI commands over SG_IO, as the DLL does:
 

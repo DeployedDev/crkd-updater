@@ -1,0 +1,15 @@
+[package]
+name = "crkd-gui"
+description = "Graphical firmware updater for CRKD guitar controllers"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "crkd-updater-gui"
+path = "src/main.rs"
+
+[dependencies]
+crkd-core.workspace = true
+anyhow.workspace = true
+iced.workspace = true
+rfd.workspace = true

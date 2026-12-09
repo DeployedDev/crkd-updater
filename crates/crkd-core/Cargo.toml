@@ -1,0 +1,11 @@
+[package]
+name = "crkd-core"
+description = "Firmware extraction and JieLi USB-boot flashing for CRKD controllers"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aes.workspace = true
+anyhow.workspace = true
+getrandom.workspace = true
+libc.workspace = true

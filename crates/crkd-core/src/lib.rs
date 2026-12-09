@@ -1,0 +1,15 @@
+//! Core of the CRKD firmware updater: extracts firmware from an official
+//! CRKD updater executable and flashes it to a JieLi AC695x device in
+//! USB-boot mode over Linux SCSI generic (SG_IO).
+//!
+//! Most users only need [`updater`]; the other modules expose the lower
+//! layers (ciphers, container formats, transport and protocol).
+
+pub mod firmware;
+pub mod jl;
+pub mod proto;
+pub mod scsi;
+pub mod updater;
+
+pub use firmware::Package;
+pub use updater::{Connection, Plan, Target};
