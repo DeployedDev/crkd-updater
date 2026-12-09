@@ -9,8 +9,10 @@ env:
 
 jobs:
   test:
-    name: fmt, clippy, test
-    runs-on: ubuntu-latest
+    name: fmt, clippy, test, build
+    # Same runner as the release workflow, so the uploaded binaries have the
+    # same (low) glibc requirement as released ones.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
@@ -31,3 +33,24 @@ jobs:
       # filtered out here, so they show as filtered rather than passing.
       - name: Test
         run: cargo test --workspace --locked -- --skip exe_
+
+      - name: Build release binaries
+        run: cargo build --workspace --release --locked
+
+      # Artifacts are zipped without file permissions, so the binaries go
+      # in a tarball to stay executable.
+      - name: Package
+        run: |
+          name=crkd-updater-${GITHUB_SHA::7}-linux-x86_64
+          mkdir -p "dist/$name"
+          cp target/release/crkd-updater target/release/crkd-updater-gui "dist/$name/"
+          cp README.md LICENSE contrib/70-crkd-updater.rules "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          echo "ARTIFACT_NAME=$name" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: dist/${{ env.ARTIFACT_NAME }}.tar.gz
+          if-no-files-found: error
+          retention-days: 30
