@@ -76,7 +76,7 @@ In update mode the device shows up as a USB mass-storage device. Its SCSI model 
 
 ### Firmware extraction (`crates/crkd-core/src/firmware.rs`)
 
-The updater is a Tauri app. It embeds two JieLi **UFW** containers (guitar and receiver) and a JieLi upgrade DLL. The tool finds the containers by scanning for a valid UFW header.
+The official Windows updater is a Tauri app. It embeds two JieLi **UFW** containers (guitar and receiver) and a JieLi upgrade DLL. The tool finds the containers by scanning for a valid UFW header.
 
 **UFW containers**
 
@@ -97,10 +97,10 @@ The updater is a Tauri app. It embeds two JieLi **UFW** containers (guitar and r
 
 **What `info` reports for v3.3**
 
-| | Guitar | Receiver |
-|---|---|---|
-| Firmware | `P26_14F5_001H` | `JTA_5DL09_001D` |
-| Image written | 0xC6000 bytes | 0x34000 bytes (`flash.bin`) or 0x33000 bytes (`flash2.bin`) |
+|               | Guitar          | Receiver                                                    |
+| ------------- | --------------- | ----------------------------------------------------------- |
+| Firmware      | `P26_14F5_001H` | `JTA_5DL09_001D`                                            |
+| Image written | 0xC6000 bytes   | 0x34000 bytes (`flash.bin`) or 0x33000 bytes (`flash2.bin`) |
 
 The receiver image is chosen from the layout the device reports.
 
