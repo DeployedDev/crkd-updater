@@ -18,6 +18,8 @@ The project is a Cargo workspace with three crates:
 
 ## Usage
 
+Prebuilt x86_64 Linux binaries are attached to each [GitHub release](../../releases). Each archive holds both tools, the udev rule, this README and the license. Or build from source:
+
 ```sh
 cargo build --release
 ```
@@ -187,6 +189,8 @@ cargo test --workspace
 ```
 
 Tests named `exe_*` check against CRKD's official updaters. To run them, place `crkd-guitar-multi-updater-v3.3.exe`, `crkd-guitar-ps-updater-v2.4.0.exe` and `crkd-guitar-xbox-updater-v3.2.exe` in the workspace root; they skip themselves when the files are missing. The files are git-ignored, since they contain vendor firmware. CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, clippy with warnings as errors, and the tests other than `exe_*`.
+
+To make a release, set the version in the workspace `Cargo.toml`, then push a matching tag (e.g. `v0.1.0`). `.github/workflows/release.yml` builds the binaries on Ubuntu 22.04, so they run on most current distributions, and attaches them with a `SHA256SUMS` file to a draft release. Review the draft on GitHub, then publish it.
 
 ## License
 
