@@ -16,10 +16,15 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// Shown in --help and before talking to a device.
+const NOTICE: &str =
+    "Unofficial third-party tool, not affiliated with or endorsed by CRKD. Use at your own risk.";
+
 #[derive(Parser)]
 #[command(
     version,
-    about = "Update CRKD guitar controller firmware from an official updater .exe"
+    about = "Update CRKD guitar controller firmware from an official updater .exe",
+    after_help = NOTICE
 )]
 struct Cli {
     #[command(subcommand)]
@@ -129,6 +134,9 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if matches!(cli.cmd, Cmd::Probe(_) | Cmd::Flash { .. }) {
+        eprintln!("Note: {NOTICE}\n");
+    }
     match cli.cmd {
         Cmd::Info { exe } => match load(&exe)? {
             Loaded::Multi(pkg) => info(&pkg),

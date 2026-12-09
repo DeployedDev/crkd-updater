@@ -9,7 +9,9 @@ use crkd_core::Package;
 use crkd_core::scsi;
 use crkd_core::updater::{self, Connection, Target, load_exe};
 use iced::futures::channel::mpsc as fmpsc;
-use iced::widget::{button, column, container, progress_bar, radio, row, rule, space, text};
+use iced::widget::{
+    button, column, container, progress_bar, radio, row, rule, scrollable, space, text,
+};
 use iced::{Alignment, Element, Length, Subscription, Task, time};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -21,7 +23,7 @@ fn main() -> iced::Result {
     iced::application(App::new, App::update, App::view)
         .title("CRKD Guitar Firmware Updater")
         .subscription(App::subscription)
-        .window_size((680.0, 600.0))
+        .window_size((680.0, 700.0))
         .run()
 }
 
@@ -530,17 +532,30 @@ impl App {
         };
         let update = column![heading("3. Update"), actions, status].spacing(10);
 
-        container(
-            column![
-                firmware,
-                rule::horizontal(1),
-                device,
-                rule::horizontal(1),
-                update,
-            ]
-            .spacing(16),
+        let body = column![
+            firmware,
+            rule::horizontal(1),
+            device,
+            rule::horizontal(1),
+            update,
+        ]
+        .spacing(16)
+        .padding(20);
+        // The notice stays visible below the scrolling content.
+        let footer = container(
+            text(
+                "Unofficial third-party tool, not affiliated with or endorsed by CRKD. \
+                 Use at your own risk.",
+            )
+            .size(12)
+            .style(text::secondary),
         )
-        .padding(20)
+        .padding([8, 20]);
+        column![
+            scrollable(body).height(Length::Fill),
+            rule::horizontal(1),
+            footer
+        ]
         .into()
     }
 }

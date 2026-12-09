@@ -1,5 +1,7 @@
 # crkd-updater
 
+> **Unofficial, third-party tool.** crkd-updater is not made, endorsed or supported by CRKD, and is not affiliated with CRKD in any way. It was written independently by studying CRKD's public Windows updaters. Use it at your own risk; if something goes wrong, CRKD's official updater on Windows is the supported way to recover. CRKD, PlayStation and Xbox are trademarks of their respective owners.
+
 A Linux firmware updater for the CRKD Multi-platform guitar controller and its wireless receiver. These devices use a JieLi AC695x chip. The tool does not ship any firmware. It takes it from an official CRKD Multi-platform guitar updater, e.g. `crkd-guitar-multi-updater-v3.3.exe`.
 
 **The PlayStation and Xbox guitars have experimental, untested support in the command-line tool only.** See [PlayStation and Xbox guitars](#playstation-and-xbox-guitars-experimental-untested).
