@@ -48,7 +48,7 @@ enum WorkerEvent {
     },
     IdentifyFailed(String),
     Progress(u32, u32),
-    Done(Result<String, String>),
+    Done(Target, Result<String, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +61,7 @@ enum Message {
     AskFlash,
     CancelFlash,
     ConfirmFlash,
+    DismissNeckNotice,
     Worker(PathBuf, WorkerEvent),
 }
 
@@ -110,6 +111,9 @@ struct App {
     job: Job,
     progress: f32,
     confirming: bool,
+    /// After a successful guitar update: the success message, shown with
+    /// the fret neck steps in place of the normal view until dismissed.
+    neck_notice: Option<String>,
 }
 
 impl App {
@@ -124,6 +128,7 @@ impl App {
             job: Job::Idle,
             progress: 0.0,
             confirming: false,
+            neck_notice: None,
         };
         let initial = std::env::args_os()
             .nth(1)
@@ -247,6 +252,7 @@ impl App {
             Message::Tick => return self.scan(),
             Message::AskFlash => self.confirming = self.flash_candidate().is_some(),
             Message::CancelFlash => self.confirming = false,
+            Message::DismissNeckNotice => self.neck_notice = None,
             Message::ConfirmFlash => {
                 self.confirming = false;
                 if let Some(path) = self.flash_candidate()
@@ -290,12 +296,15 @@ impl App {
             WorkerEvent::Progress(done, total) => {
                 self.progress = done as f32 / total.max(1) as f32;
             }
-            WorkerEvent::Done(r) => {
+            WorkerEvent::Done(target, r) => {
                 match &r {
                     Ok(m) => note(format!("{}: {m}", short(&path))),
                     Err(e) => note(format!("{}: error: {e}", short(&path))),
                 }
                 if matches!(&self.job, Job::Flashing(p) if *p == path) {
+                    if let (Target::Guitar, Ok(m)) = (target, &r) {
+                        self.neck_notice = Some(m.clone());
+                    }
                     self.job = Job::Finished(r);
                 }
                 // The connection is gone either way. It is forgotten once it
@@ -374,6 +383,9 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        if let Some(m) = &self.neck_notice {
+            return frame(neck_notice(m));
+        }
         let flashing = self.flashing();
 
         // 1. Firmware source.
@@ -539,25 +551,55 @@ impl App {
             rule::horizontal(1),
             update,
         ]
-        .spacing(16)
-        .padding(20);
-        // The notice stays visible below the scrolling content.
-        let footer = container(
-            text(
-                "Unofficial third-party tool, not affiliated with or endorsed by CRKD. \
-                 Use at your own risk.",
-            )
-            .size(12)
-            .style(text::secondary),
-        )
-        .padding([8, 20]);
-        column![
-            scrollable(body).height(Length::Fill),
-            rule::horizontal(1),
-            footer
-        ]
-        .into()
+        .spacing(16);
+        frame(body.into())
     }
+}
+
+/// Window layout: scrolling content with the disclaimer pinned below it.
+fn frame(body: Element<'_, Message>) -> Element<'_, Message> {
+    let footer = container(
+        text(
+            "Unofficial third-party tool, not affiliated with or endorsed by CRKD. \
+             Use at your own risk.",
+        )
+        .size(12)
+        .style(text::secondary),
+    )
+    .padding([8, 20]);
+    column![
+        scrollable(container(body).padding(20)).height(Length::Fill),
+        rule::horizontal(1),
+        footer
+    ]
+    .into()
+}
+
+/// Full-window page after a guitar update: the fret neck steps.
+fn neck_notice(message: &str) -> Element<'_, Message> {
+    let mut steps = column![].spacing(10);
+    for (i, s) in updater::NECK_UPDATE_STEPS.iter().enumerate() {
+        steps = steps.push(
+            row![
+                text(format!("{}.", i + 1)).width(24),
+                text(*s).width(Length::Fill)
+            ]
+            .spacing(4),
+        );
+    }
+    column![
+        text(message).style(text::success),
+        rule::horizontal(1),
+        heading(updater::NECK_UPDATE_TITLE),
+        text(
+            "The guitar body now carries the fret neck firmware and installs it into the neck itself."
+        ),
+        steps,
+        text(updater::NECK_UPDATE_NOTE).style(text::secondary),
+        button("Done").on_press(Message::DismissNeckNotice),
+    ]
+    .spacing(16)
+    .into()
 }
 
 fn heading(s: &str) -> Element<'_, Message> {
@@ -601,7 +643,7 @@ fn device_worker(
         return;
     }
     let r = flash(&mut conn, &emit).map_err(|e| format!("{e:#}"));
-    emit(WorkerEvent::Done(r));
+    emit(WorkerEvent::Done(conn.target, r));
 }
 
 fn flash(conn: &mut Connection, emit: &dyn Fn(WorkerEvent)) -> anyhow::Result<String> {

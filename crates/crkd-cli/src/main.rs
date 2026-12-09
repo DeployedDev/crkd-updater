@@ -89,6 +89,15 @@ fn load(exe: &std::path::Path) -> Result<Loaded> {
     }
 }
 
+/// Print the fret neck update steps (after a guitar update).
+fn print_neck_steps() {
+    println!("\n{}:", updater::NECK_UPDATE_TITLE);
+    for (i, s) in updater::NECK_UPDATE_STEPS.iter().enumerate() {
+        println!("  {}. {s}", i + 1);
+    }
+    println!("{}", updater::NECK_UPDATE_NOTE);
+}
+
 /// Ask a yes/no question on the terminal; true for "y".
 fn confirm(prompt: &str) -> Result<bool> {
     print!("{prompt}");
@@ -305,6 +314,9 @@ fn flash(pkg: &Package, a: &DeviceArgs, yes: bool, force: bool) -> Result<()> {
             "Update complete, but the restart command failed ({e:#}).\n\
              Unplug the device and power it on normally."
         ),
+    }
+    if conn.target == Target::Guitar {
+        print_neck_steps();
     }
     Ok(())
 }

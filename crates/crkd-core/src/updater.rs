@@ -82,6 +82,25 @@ impl fmt::Display for Target {
     }
 }
 
+/// Heading for [`NECK_UPDATE_STEPS`].
+pub const NECK_UPDATE_TITLE: &str = "Next: update the fret neck";
+
+/// What to do after updating a guitar (not a receiver). The guitar body
+/// carries the new fret neck firmware and installs it into the neck itself.
+/// Same steps for every edition, per CRKD's v3 update guide
+/// (crkd.gg/blogs/news/v3-guitar-controller-firmware-update-multi-platform-xbox-editions).
+pub const NECK_UPDATE_STEPS: &[&str] = &[
+    "Let the guitar start up normally on its new firmware, so the body can detect which neck (OG or SOLO) is attached.",
+    "Power the guitar off, then unplug the USB-C cable and the wireless receiver.",
+    "With the guitar off, hold the Green, Yellow and Orange frets and power it on with the CRKD Home button.",
+    "The LEDs flash blue, then green, when the neck update is complete.",
+    "If you use more than one neck, repeat these steps with each of them attached.",
+];
+
+/// Shown after the neck steps.
+pub const NECK_UPDATE_NOTE: &str =
+    "CRKD also recommends recalibrating the guitar in your games afterwards.";
+
 /// Which target a firmware container is for, judged by its product ID.
 pub fn target_of(ufw: &Ufw) -> Option<Target> {
     let pid = ufw.product_id();

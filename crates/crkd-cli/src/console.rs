@@ -219,12 +219,7 @@ pub fn flash(pkg: &HjzPackage, a: &DeviceArgs, yes: bool) -> Result<()> {
     r?;
     println!("Update complete. The device should restart into the new firmware.");
     if !plan.variant.is_dongle() {
-        println!(
-            "\nThe guitar body now carries the fret neck firmware. To update the neck:\n  \
-             1. Power off the guitar, unplug the USB cable and the receiver.\n  \
-             2. Hold Green, Yellow and Orange and power the guitar on with the CRKD Home button.\n  \
-             3. Wait for the LEDs to show the update has finished."
-        );
+        crate::print_neck_steps();
     }
     Ok(())
 }

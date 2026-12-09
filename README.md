@@ -46,6 +46,18 @@ $B flash   crkd-guitar-multi-updater-v3.3.exe           # update the guitar
 $B flash   crkd-guitar-multi-updater-v3.3.exe --target dongle
 ```
 
+### After updating a guitar
+
+The guitar body carries the new fret neck firmware and installs it into the neck itself. After a guitar update (not a receiver), both tools list the steps from [CRKD's v3 update guide](https://crkd.gg/blogs/news/v3-guitar-controller-firmware-update-multi-platform-xbox-editions):
+
+1. Let the guitar start up normally on its new firmware, so the body can detect which neck (OG or SOLO) is attached.
+2. Power the guitar off, then unplug the USB-C cable and the wireless receiver.
+3. With the guitar off, hold the Green, Yellow and Orange frets and power it on with the CRKD Home button.
+4. The LEDs flash blue, then green, when the neck update is complete.
+5. If you use more than one neck, repeat these steps with each of them attached.
+
+CRKD also recommends recalibrating the guitar in your games afterwards.
+
 ### Device access
 
 Both tools need read/write access to the device node. Either run them as root (`sudo`; awkward for the GUI on Wayland), or install the udev rule once, which gives the logged-in user access while a device is in update mode:
@@ -160,7 +172,6 @@ Put the device into update mode as the official updater describes: hold Menu whi
 - A device has two or three chips, each with its own firmware image. In update mode each chip appears as a HID device with the USB ID `2f24:0001`, `0351:0001` or `3651:0001`, and answers an ID query with its chip ID. The tool works out the variant from the first chip's ID.
 - Each image is a header, a per-chunk checksum table, an encrypted payload and an MD5. The tool sends each 1 KiB chunk as 16 raw 64-byte reports and checks the device's checksum for it. The chunk holding the vector table is written last. There are three protocol versions, chosen by the version the device reports.
 - After one chip is done, the device re-enumerates as the next chip; the tool waits up to 30 s for it.
-- After a guitar update, the guitar body updates the fret neck itself: power the guitar off, unplug everything, hold Green, Yellow and Orange, and power it on with the CRKD Home button.
 
 The code is in `crates/crkd-core/src/hjz.rs` (firmware), `hjz_proto.rs` (protocol) and `hidraw.rs` (transport). The protocol code is tested against a simulated device, which checks the packet layouts and their order but not whether a real device behaves this way.
 
