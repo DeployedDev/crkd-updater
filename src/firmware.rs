@@ -57,13 +57,10 @@ impl Ufw {
             let e = enc_copy(&raw[64 + i * 80..64 + i * 80 + 80], 0xffff, 0);
             hdrs.push(e);
         }
-        let tail_key = hdrs
-            .iter()
-            .find(|e| e[0] == 0xff)
-            .map(|e| {
-                let off = u32le(e, 8) as usize;
-                tail_key(&raw[off..off + 32])
-            });
+        let tail_key = hdrs.iter().find(|e| e[0] == 0xff).map(|e| {
+            let off = u32le(e, 8) as usize;
+            tail_key(&raw[off..off + 32])
+        });
 
         let mut entries = Vec::new();
         for e in &hdrs {
@@ -85,7 +82,13 @@ impl Ufw {
                 jl::enc_blocks(&mut data[enc_start..end], key, off);
             }
             ensure!(crc16(&data) == crc, "CRC mismatch in UFW entry {name}");
-            entries.push(UfwEntry { kind, name, crc, offset: off, data });
+            entries.push(UfwEntry {
+                kind,
+                name,
+                crc,
+                offset: off,
+                data,
+            });
         }
         Ok(Ufw {
             file_offset,
@@ -127,18 +130,26 @@ impl Ufw {
     }
 
     pub fn blimit(&self) -> Result<Option<Blimit>> {
-        let Some(e) = self.entry(0xa1) else { return Ok(None) };
+        let Some(e) = self.entry(0xa1) else {
+            return Ok(None);
+        };
         ensure!(e.data.len() == 0x90, "blimit.bin has unexpected size");
         let key = u16le(&e.data, 0xe);
         let mut d = e.data.clone();
         enc(&mut d, key, 0);
         d[0xe..0x10].copy_from_slice(&e.data[0xe..0x10]);
         ensure!(&d[..8] == b"JLDGAUTH", "blimit.bin magic mismatch");
-        ensure!(crc16(&d[0xc..0x90]) == u16le(&d, 0xa), "blimit.bin CRC mismatch");
+        ensure!(
+            crc16(&d[0xc..0x90]) == u16le(&d, 0xa),
+            "blimit.bin CRC mismatch"
+        );
         if d[0x1e] & 4 == 0 {
             return Ok(None);
         }
-        Ok(Some(Blimit { cfbc: u32le(&d, 0x18), cfb4: u16le(&d, 0x1c) }))
+        Ok(Some(Blimit {
+            cfbc: u32le(&d, 0x18),
+            cfb4: u16le(&d, 0x1c),
+        }))
     }
 
     /// All flash images (flash.bin, flash2..4.bin).
@@ -152,7 +163,10 @@ impl Ufw {
 
     /// Product ID string the firmware is built for (e.g. "P26_14F5_001H").
     pub fn product_id(&self) -> String {
-        self.flash_images().first().map(|i| i.pid.clone()).unwrap_or_default()
+        self.flash_images()
+            .first()
+            .map(|i| i.pid.clone())
+            .unwrap_or_default()
     }
 
     pub fn version_string(&self) -> Option<String> {
@@ -191,16 +205,13 @@ pub fn find_ufws(data: &[u8]) -> Vec<Ufw> {
             && total >= 64 + count * 80
             && off + total <= data.len()
         {
-            let mut hdr = [0u8; 64];
-            for i in 0..64 {
-                hdr[i] = h(i);
-            }
-            if crc16(&hdr[2..]) == u16le(&hdr, 0) {
-                if let Ok(u) = Ufw::parse(&data[off..off + total], off) {
-                    off += total;
-                    out.push(u);
-                    continue;
-                }
+            let hdr: [u8; 64] = std::array::from_fn(h);
+            if crc16(&hdr[2..]) == u16le(&hdr, 0)
+                && let Ok(u) = Ufw::parse(&data[off..off + total], off)
+            {
+                off += total;
+                out.push(u);
+                continue;
             }
         }
         off += 1;
@@ -226,7 +237,10 @@ impl FlashImage {
     pub fn parse(name: &str, data: &[u8]) -> Result<FlashImage> {
         ensure!(data.len() >= 0x200, "flash image too small");
         let header = enc_copy(&data[..32], 0xffff, 0);
-        ensure!(crc16(&header[2..32]) == u16le(&header, 0), "flash header CRC mismatch");
+        ensure!(
+            crc16(&header[2..32]) == u16le(&header, 0),
+            "flash header CRC mismatch"
+        );
         Ok(FlashImage {
             name: name.to_string(),
             data: data.to_vec(),
@@ -292,8 +306,14 @@ impl FlashImage {
         }
         // Dual-app transform (DLL 0x180011730).
         let ents = self.file_entries();
-        let head1 = ents.iter().find(|e| e.0 == "app_dir_head").map(|e| e.1.wrapping_sub(0x20));
-        let head2 = ents.iter().find(|e| e.0 == "app_dir_head2").map(|e| e.1.wrapping_sub(0x20));
+        let head1 = ents
+            .iter()
+            .find(|e| e.0 == "app_dir_head")
+            .map(|e| e.1.wrapping_sub(0x20));
+        let head2 = ents
+            .iter()
+            .find(|e| e.0 == "app_dir_head2")
+            .map(|e| e.1.wrapping_sub(0x20));
         if let (Some(h1), Some(h2)) = (head1, head2) {
             let (h1, h2) = (h1 as usize, h2 as usize);
             if h1 != 0 && h1 < img.len() && img.len() <= h2 {
@@ -302,7 +322,10 @@ impl FlashImage {
                 img.extend_from_slice(&app);
             }
         }
-        ensure!(img.len() % 256 == 0, "prepared image is not a multiple of 256 bytes");
+        ensure!(
+            img.len().is_multiple_of(256),
+            "prepared image is not a multiple of 256 bytes"
+        );
         Ok(img)
     }
 }
@@ -347,15 +370,26 @@ impl<'a> Pe<'a> {
             if s + 40 > data.len() {
                 return None;
             }
-            let (vsz, va, rsz, rptr) =
-                (u32le(data, s + 8), u32le(data, s + 12), u32le(data, s + 16), u32le(data, s + 20));
+            let (vsz, va, rsz, rptr) = (
+                u32le(data, s + 8),
+                u32le(data, s + 12),
+                u32le(data, s + 16),
+                u32le(data, s + 20),
+            );
             end = end.max((rptr + rsz) as usize);
             sections.push((va, vsz, rptr, rsz));
         }
         if end > data.len() {
             return None;
         }
-        Some((Pe { data: &data[..end], sections, res_rva }, end))
+        Some((
+            Pe {
+                data: &data[..end],
+                sections,
+                res_rva,
+            },
+            end,
+        ))
     }
 
     fn rva(&self, rva: u32) -> Option<usize> {
@@ -381,14 +415,21 @@ impl<'a> Pe<'a> {
         let n = u16le(self.data, dir + 12) as usize + u16le(self.data, dir + 14) as usize;
         (0..n)
             .take_while(|i| dir + 24 + 8 * i <= self.data.len())
-            .map(|i| (u32le(self.data, dir + 16 + 8 * i), u32le(self.data, dir + 20 + 8 * i)))
+            .map(|i| {
+                (
+                    u32le(self.data, dir + 16 + 8 * i),
+                    u32le(self.data, dir + 20 + 8 * i),
+                )
+            })
             .collect()
     }
 
     /// All resources of a named type: (id, bytes).
     fn resources(&self, type_name: &str) -> Vec<(u32, Vec<u8>)> {
         let mut out = Vec::new();
-        let Some(base) = self.rva(self.res_rva) else { return out };
+        let Some(base) = self.rva(self.res_rva) else {
+            return out;
+        };
         for (name, off) in self.res_entries(base) {
             if self.res_name(base, name).as_deref() != Some(type_name) || off & 0x8000_0000 == 0 {
                 continue;
@@ -406,10 +447,10 @@ impl<'a> Pe<'a> {
                 }
                 let de = base + leaf as usize;
                 let (rva, size) = (u32le(self.data, de), u32le(self.data, de + 4) as usize);
-                if let Some(o) = self.rva(rva) {
-                    if o + size <= self.data.len() {
-                        out.push((id & 0x7fff_ffff, self.data[o..o + size].to_vec()));
-                    }
+                if let Some(o) = self.rva(rva)
+                    && o + size <= self.data.len()
+                {
+                    out.push((id & 0x7fff_ffff, self.data[o..o + size].to_vec()));
                 }
             }
         }
@@ -444,7 +485,10 @@ fn decode_loader(id: u32, res: &[u8]) -> Option<Loader> {
         let e = enc_copy(&d[o..o + 32], 0xffff, 0);
         let (off, size) = (u32le(&e, 4) as usize, u32le(&e, 8) as usize);
         if e[0] == 1 && off + size <= d.len() && crc16(&d[off..off + size]) == u16le(&e, 2) {
-            return Some(Loader { resource_id: id, data: d[off..off + size].to_vec() });
+            return Some(Loader {
+                resource_id: id,
+                data: d[off..off + size].to_vec(),
+            });
         }
     }
     None

@@ -58,16 +58,26 @@ impl ScsiDevice {
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
             .with_context(|| {
-                format!("opening {} (you may need root or membership of the 'disk' group)", path.display())
+                format!(
+                    "opening {} (you may need root or membership of the 'disk' group)",
+                    path.display()
+                )
             })?;
-        Ok(ScsiDevice { file, timeout_ms: 30_000 })
+        Ok(ScsiDevice {
+            file,
+            timeout_ms: 30_000,
+        })
     }
 
     pub fn exec(&self, cdb: &[u8], data: Data) -> Result<()> {
         let mut sense = [0u8; 32];
         let (dir, ptr, len) = match data {
             Data::None => (SG_DXFER_NONE, std::ptr::null_mut(), 0),
-            Data::In(b) => (SG_DXFER_FROM_DEV, b.as_mut_ptr() as *mut libc::c_void, b.len()),
+            Data::In(b) => (
+                SG_DXFER_FROM_DEV,
+                b.as_mut_ptr() as *mut libc::c_void,
+                b.len(),
+            ),
             Data::Out(b) => (SG_DXFER_TO_DEV, b.as_ptr() as *mut libc::c_void, b.len()),
         };
         let mut hdr = SgIoHdr {
@@ -131,7 +141,9 @@ pub struct Candidate {
 }
 
 fn read_trim(p: &Path) -> String {
-    fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default()
+    fs::read_to_string(p)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 /// Find SCSI devices that look like a JieLi device in USB-boot (UBOOT) mode.
@@ -139,7 +151,9 @@ pub fn find_uboot_devices() -> Vec<Candidate> {
     let mut out = Vec::new();
     // Prefer the generic sg nodes, fall back to block devices.
     for (class, dev_dir) in [("/sys/class/scsi_generic", "/dev"), ("/sys/block", "/dev")] {
-        let Ok(rd) = fs::read_dir(class) else { continue };
+        let Ok(rd) = fs::read_dir(class) else {
+            continue;
+        };
         let mut names: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
         names.sort();
         for name in names {

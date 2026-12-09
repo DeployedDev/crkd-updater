@@ -1,7 +1,7 @@
 //! JieLi USB-boot ("UBOOT1.00") upgrade protocol, as implemented by the
 //! vendor DLL shipped inside the CRKD updater.
 
-use crate::jl::{crc16, crc8_maxim, cstr, enc, u16le, u32le};
+use crate::jl::{crc8_maxim, crc16, cstr, enc, u16le, u32le};
 use crate::scsi::{Data, ScsiDevice};
 use aes::Aes128;
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
@@ -34,7 +34,10 @@ impl Session {
         let mut k = GenericArray::clone_from_slice(nonce);
         Aes128::new(GenericArray::from_slice(AES_KEY)).encrypt_block(&mut k);
         enc(&mut k, 0x1124, 0x2020);
-        Session { aes: Aes128::new(&k), crc }
+        Session {
+            aes: Aes128::new(&k),
+            crc,
+        }
     }
 
     fn iv(s: u32) -> [u8; 16] {
@@ -50,7 +53,7 @@ impl Session {
     }
 
     fn decrypt(&self, buf: &mut [u8]) {
-        for (i, blk) in buf.chunks_exact_mut(16).enumerate() {
+        for (i, blk) in buf.as_chunks_mut::<16>().0.iter_mut().enumerate() {
             let off = (i * 16) as u32;
             let iv = Self::iv(off);
             let b = GenericArray::from_mut_slice(blk);
@@ -63,7 +66,7 @@ impl Session {
     }
 
     fn encrypt(&self, buf: &mut [u8], base: u32) {
-        for (i, blk) in buf.chunks_exact_mut(16).enumerate() {
+        for (i, blk) in buf.as_chunks_mut::<16>().0.iter_mut().enumerate() {
             let off = base.wrapping_add((i * 16) as u32);
             enc(blk, self.crc, off);
             let iv = Self::iv(off);
@@ -101,7 +104,12 @@ pub struct Device {
 
 impl Device {
     pub fn new(scsi: ScsiDevice) -> Device {
-        Device { scsi, session: None, counter: random::<1>()[0] as u32, verbose: false }
+        Device {
+            scsi,
+            session: None,
+            counter: random::<1>()[0] as u32,
+            verbose: false,
+        }
     }
 
     /// CDB obfuscation used once the encrypted session is up (DLL 0x180005e90).
@@ -195,7 +203,11 @@ impl Device {
 
     fn mem_read(&mut self, addr: u32, len: usize) -> Result<Vec<u8>> {
         let mut buf = vec![0u8; len];
-        self.send_retry(Self::cdb(OP_READ, 0x07, addr, len as u16), Data::In(&mut buf), 0)?;
+        self.send_retry(
+            Self::cdb(OP_READ, 0x07, addr, len as u16),
+            Data::In(&mut buf),
+            0,
+        )?;
         Ok(buf)
     }
 
@@ -234,10 +246,16 @@ impl Device {
         c[2..10].copy_from_slice(&host);
         self.obfuscate(&mut c);
         let mut r = [0u8; 256];
-        self.scsi.exec(&c, Data::In(&mut r)).context("session handshake (F5 01)")?;
+        self.scsi
+            .exec(&c, Data::In(&mut r))
+            .context("session handshake (F5 01)")?;
         let b = r[255];
         enc(&mut r[..255], ((b as u16) << 8) | (!b as u16 & 0xff), 0);
-        ensure!(r[0] == 0xf5 && r[1] == 0x01, "bad handshake reply: {:02x?}", &r[..16]);
+        ensure!(
+            r[0] == 0xf5 && r[1] == 0x01,
+            "bad handshake reply: {:02x?}",
+            &r[..16]
+        );
         let mut nonce = [0u8; 16];
         nonce[..8].copy_from_slice(&host);
         nonce[8..].copy_from_slice(&r[0x80..0x88]);
@@ -251,11 +269,19 @@ impl Device {
         let r = self.cmd16(Self::cdb(OP_CMD, 0x0a, 0, 0))?;
         let flash_type = r[2];
         let flash_id = u32le(&r, 4);
-        ensure!(flash_type != 0 && flash_id != 0, "device reports no flash: {:02x?}", r);
+        ensure!(
+            flash_type != 0 && flash_id != 0,
+            "device reports no flash: {:02x?}",
+            r
+        );
         let code = r[4];
         ensure!(code >= 0x10, "unknown flash size code {code:#x}");
         let flash_size = 0x10000u32.checked_shl((code - 0x10) as u32).unwrap_or(0);
-        Ok(FlashInfo { flash_type, flash_id, flash_size })
+        Ok(FlashInfo {
+            flash_type,
+            flash_id,
+            flash_size,
+        })
     }
 
     pub fn usb_buffer_size(&mut self) -> Result<u32> {
@@ -269,7 +295,8 @@ impl Device {
         let mut c = [0u8; 16];
         c[0] = OP_CMD;
         c[1] = 0x85;
-        self.send_retry(c, Data::Out(&d), 0).context("authentication (FC 85)")
+        self.send_retry(c, Data::Out(&d), 0)
+            .context("authentication (FC 85)")
     }
 
     pub fn status(&mut self) -> Result<DeviceStatus> {
@@ -283,7 +310,11 @@ impl Device {
             crc16(&s[2..]) == u16le(s, 0) && u16le(s, 2) == 0,
             "device status block invalid (CRC/flags)"
         );
-        let mut st = DeviceStatus { pid: None, vid: None, mode: 0x10 };
+        let mut st = DeviceStatus {
+            pid: None,
+            vid: None,
+            mode: 0x10,
+        };
         for off in [4usize, 0x44, 0x84] {
             let raw = &s[off..off + 32];
             let mut rec = raw.to_vec();
@@ -341,8 +372,15 @@ impl Device {
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<()> {
         let len = img.len() as u32;
-        ensure!(len % 256 == 0 && len >= 0x2000, "image size must be a multiple of 256 and at least 8 KiB");
-        ensure!(len <= info.flash_size, "image ({len:#x}) larger than flash ({:#x})", info.flash_size);
+        ensure!(
+            len.is_multiple_of(256) && len >= 0x2000,
+            "image size must be a multiple of 256 and at least 8 KiB"
+        );
+        ensure!(
+            len <= info.flash_size,
+            "image ({len:#x}) larger than flash ({:#x})",
+            info.flash_size
+        );
         let twice = info.flash_id == 0x0085_4012;
         let total = 3 * len;
         let mut attempt = 0;
@@ -407,7 +445,9 @@ impl Device {
             break;
         }
         if let Err(e) = self.reset(2000) {
-            eprintln!("note: reset command returned an error ({e:#}); replug the device if it does not restart");
+            eprintln!(
+                "note: reset command returned an error ({e:#}); replug the device if it does not restart"
+            );
         }
         Ok(())
     }
@@ -427,5 +467,4 @@ mod tests {
         s.decrypt(&mut b);
         assert_eq!(b, orig);
     }
-
 }

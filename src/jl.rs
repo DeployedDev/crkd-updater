@@ -9,7 +9,11 @@ pub fn crc16_with(mut crc: u16, data: &[u8]) -> u16 {
     for &b in data {
         crc ^= (b as u16) << 8;
         for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
         }
     }
     crc
@@ -21,7 +25,11 @@ pub fn crc8_maxim(data: &[u8]) -> u8 {
     for &b in data {
         crc ^= b;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0x8c } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0x8c
+            } else {
+                crc >> 1
+            };
         }
     }
     crc
@@ -37,7 +45,11 @@ pub fn enc(buf: &mut [u8], key: u16, addr: u32) {
     }
     for (i, b) in buf.iter_mut().enumerate() {
         if i != 0 {
-            k = if k & 0x8000 != 0 { (k << 1) ^ 0x1021 } else { k << 1 };
+            k = if k & 0x8000 != 0 {
+                (k << 1) ^ 0x1021
+            } else {
+                k << 1
+            };
         }
         *b ^= k as u8;
     }
@@ -78,7 +90,10 @@ pub fn u32le(b: &[u8], o: usize) -> u32 {
 
 /// Read a NUL/0xFF-terminated ASCII string.
 pub fn cstr(b: &[u8]) -> String {
-    let end = b.iter().position(|&c| c == 0 || c == 0xff).unwrap_or(b.len());
+    let end = b
+        .iter()
+        .position(|&c| c == 0 || c == 0xff)
+        .unwrap_or(b.len());
     String::from_utf8_lossy(&b[..end]).into_owned()
 }
 

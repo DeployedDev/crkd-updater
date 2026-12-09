@@ -15,12 +15,20 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Product IDs the official updater accepts for each firmware.
-const GUITAR_PIDS: &[&str] =
-    &["P20_4A05_001H", "P26_0DF0_001H", "P26_T010_001H", "P26_13F4_001H", "P26_14F5_001H"];
+const GUITAR_PIDS: &[&str] = &[
+    "P20_4A05_001H",
+    "P26_0DF0_001H",
+    "P26_T010_001H",
+    "P26_13F4_001H",
+    "P26_14F5_001H",
+];
 const DONGLE_PIDS: &[&str] = &["JTA_5DL09_001D"];
 
 #[derive(Parser)]
-#[command(version, about = "Update CRKD guitar controller firmware from an official updater .exe")]
+#[command(
+    version,
+    about = "Update CRKD guitar controller firmware from an official updater .exe"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -94,7 +102,9 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Probe(a) => {
             let pkg = load(&a.exe)?;
             let (_dev, _ufw, _status, _flash) = connect(&pkg, &a)?;
-            println!("\nProbe finished; nothing was written. The device is now running the RAM loader:");
+            println!(
+                "\nProbe finished; nothing was written. The device is now running the RAM loader:"
+            );
             println!("unplug it (and power it off) to return to normal operation.");
             Ok(())
         }
@@ -127,7 +137,9 @@ fn allowed_pids(t: Target) -> &'static [&'static str] {
 
 fn info(pkg: &Package) -> Result<()> {
     for (i, u) in pkg.ufws.iter().enumerate() {
-        let t = target_of(u).map(|t| format!("{t:?}").to_lowercase()).unwrap_or("unknown".into());
+        let t = target_of(u)
+            .map(|t| format!("{t:?}").to_lowercase())
+            .unwrap_or("unknown".into());
         println!(
             "Firmware #{i} ({t}): chip {}, {} bytes at file offset {:#x}, built for {}",
             u.chip,
@@ -139,7 +151,14 @@ fn info(pkg: &Package) -> Result<()> {
             println!("  script.ver: {v}");
         }
         for e in &u.entries {
-            println!("  {:<16} type {:#04x}  {:>7} bytes at {:#08x}  crc {:04x}", e.name, e.kind, e.data.len(), e.offset, e.crc);
+            println!(
+                "  {:<16} type {:#04x}  {:>7} bytes at {:#08x}  crc {:04x}",
+                e.name,
+                e.kind,
+                e.data.len(),
+                e.offset,
+                e.crc
+            );
         }
         for img in u.flash_images() {
             let prepared = img.prepare(u.blimit()?)?;
@@ -164,14 +183,19 @@ fn info(pkg: &Package) -> Result<()> {
             );
         }
     }
-    println!("({} loaders found in the embedded upgrade DLL)", pkg.loaders.len());
+    println!(
+        "({} loaders found in the embedded upgrade DLL)",
+        pkg.loaders.len()
+    );
     Ok(())
 }
 
 fn extract(pkg: &Package, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     for (i, u) in pkg.ufws.iter().enumerate() {
-        let name = target_of(u).map(|t| format!("{t:?}").to_lowercase()).unwrap_or(format!("fw{i}"));
+        let name = target_of(u)
+            .map(|t| format!("{t:?}").to_lowercase())
+            .unwrap_or(format!("fw{i}"));
         let dir = out.join(&name);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(out.join(format!("{name}.ufw")), &u.raw)?;
@@ -190,7 +214,7 @@ fn extract(pkg: &Package, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn pick_ufw<'a>(pkg: &'a Package, t: Target) -> Result<&'a Ufw> {
+fn pick_ufw(pkg: &Package, t: Target) -> Result<&Ufw> {
     pkg.ufws
         .iter()
         .find(|u| target_of(u) == Some(t))
@@ -207,10 +231,17 @@ fn wait_for_device(a: &DeviceArgs) -> Result<PathBuf> {
         let c = scsi::find_uboot_devices();
         match c.len() {
             1 => {
-                println!("Found {} ({} {})", c[0].dev.display(), c[0].vendor, c[0].model);
+                println!(
+                    "Found {} ({} {})",
+                    c[0].dev.display(),
+                    c[0].vendor,
+                    c[0].model
+                );
                 return Ok(c[0].dev.clone());
             }
-            n if n > 1 => bail!("several devices in update mode found ({c:?}); pick one with --device"),
+            n if n > 1 => {
+                bail!("several devices in update mode found ({c:?}); pick one with --device")
+            }
             _ => {}
         }
         if !told {
@@ -255,10 +286,19 @@ fn connect<'a>(
         "firmware chip type {:?} does not match device chip {chip}",
         ufw.chip_type()
     );
-    let loader = pkg.loader(res_id).context("loader for this chip not found in the DLL")?;
+    let loader = pkg
+        .loader(res_id)
+        .context("loader for this chip not found in the DLL")?;
 
-    let image0 = ufw.flash_images().into_iter().next().context("no flash image in firmware")?;
-    println!("Uploading RAM loader ({} bytes) to {load_addr:#x}...", loader.data.len());
+    let image0 = ufw
+        .flash_images()
+        .into_iter()
+        .next()
+        .context("no flash image in firmware")?;
+    println!(
+        "Uploading RAM loader ({} bytes) to {load_addr:#x}...",
+        loader.data.len()
+    );
     dev.run_loader(&loader.data, &image0.isd_config_raw()?, load_addr)?;
 
     let mut tries = 0;
@@ -303,7 +343,9 @@ fn flash(pkg: &Package, a: &DeviceArgs, yes: bool, force: bool) -> Result<()> {
     let allowed = allowed_pids(a.target);
     match status.pid.as_deref() {
         Some(p) if allowed.contains(&p) => {}
-        other if force => println!("WARNING: device product ID {other:?} not in {allowed:?}; continuing (--force)"),
+        other if force => println!(
+            "WARNING: device product ID {other:?} not in {allowed:?}; continuing (--force)"
+        ),
         other => bail!(
             "device product ID {other:?} is not one this firmware is meant for ({allowed:?}); \
              check --target, or use --force if you are sure"
