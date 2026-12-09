@@ -336,15 +336,17 @@ impl FlashImage {
 // Embedded upgrade DLL and RAM loaders
 // ---------------------------------------------------------------------------
 
-struct Pe<'a> {
+pub(crate) struct Pe<'a> {
     data: &'a [u8],
+    /// Preferred load address (ImageBase).
+    pub(crate) image_base: u64,
     /// (virtual address, virtual size, raw pointer, raw size)
     sections: Vec<(u32, u32, u32, u32)>,
     res_rva: u32,
 }
 
 impl<'a> Pe<'a> {
-    fn parse(data: &'a [u8]) -> Option<(Pe<'a>, usize)> {
+    pub(crate) fn parse(data: &'a [u8]) -> Option<(Pe<'a>, usize)> {
         if data.len() < 0x40 || &data[..2] != b"MZ" {
             return None;
         }
@@ -358,9 +360,12 @@ impl<'a> Pe<'a> {
         if opt + opt_size > data.len() || opt_size < 2 {
             return None;
         }
-        let dd = match u16le(data, opt) {
-            0x20b => opt + 112,
-            0x10b => opt + 96,
+        let (dd, image_base) = match u16le(data, opt) {
+            0x20b => (
+                opt + 112,
+                u32le(data, opt + 24) as u64 | (u32le(data, opt + 28) as u64) << 32,
+            ),
+            0x10b => (opt + 96, u32le(data, opt + 28) as u64),
             _ => return None,
         };
         let res_rva = u32le(data, dd + 2 * 8);
@@ -387,11 +392,25 @@ impl<'a> Pe<'a> {
         Some((
             Pe {
                 data: &data[..end],
+                image_base,
                 sections,
                 res_rva,
             },
             end,
         ))
+    }
+
+    /// File offset of a virtual address (ImageBase + RVA), for 32-bit images.
+    pub(crate) fn va_to_offset(&self, va: u32) -> Option<usize> {
+        self.rva(va.checked_sub(self.image_base as u32)?)
+    }
+
+    /// Virtual address of a file offset, for 32-bit images.
+    pub(crate) fn offset_to_va(&self, off: usize) -> Option<u32> {
+        let off = u32::try_from(off).ok()?;
+        self.sections.iter().find_map(|&(va, _, rp, rs)| {
+            (off >= rp && off < rp + rs).then(|| self.image_base as u32 + va + (off - rp))
+        })
     }
 
     fn rva(&self, rva: u32) -> Option<usize> {
@@ -520,9 +539,9 @@ impl Package {
         if ufws.is_empty() {
             if contains(data, b"HJZAppDLL") {
                 bail!(
-                    "this is a CRKD guitar updater for the PlayStation or Xbox model, which is not supported. \
-                     These use a different, HID-based update method; only the Multi-platform \
-                     guitar and its wireless receiver are supported"
+                    "this is a CRKD guitar updater for the PlayStation or Xbox model. These use a \
+                     different, HID-based update method, which only the command-line tool supports, \
+                     experimentally and untested (see crkd-updater --help)"
                 );
             }
             bail!("no JieLi UFW firmware found in the file; is it a CRKD Multi-platform updater?");

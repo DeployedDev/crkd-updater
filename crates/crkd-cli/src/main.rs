@@ -1,10 +1,16 @@
-//! Command-line firmware updater for CRKD guitar controllers (JieLi AC695x
-//! based), using an official CRKD guitar updater .exe as the source of the firmware.
+//! Command-line firmware updater for CRKD guitar controllers, using an
+//! official CRKD guitar updater .exe as the source of the firmware.
+//!
+//! The Multi-platform guitar (JieLi AC695x, USB mass-storage boot mode) is
+//! tested; the PlayStation and Xbox guitars (HID) are experimental.
+
+mod console;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use crkd_core::firmware::loader_for_chip;
-use crkd_core::updater::{self, Connection, Target, load_exe, target_of};
+use crkd_core::hjz::HjzPackage;
+use crkd_core::updater::{self, Connection, Target, target_of};
 use crkd_core::{Package, jl, scsi};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -44,7 +50,9 @@ struct DeviceArgs {
     /// Which device to update.
     #[arg(long, value_enum, default_value = "guitar")]
     target: TargetArg,
-    /// SCSI device node (e.g. /dev/sg2 or /dev/sdc). Auto-detected if omitted.
+    /// Device node: SCSI (e.g. /dev/sg2) for the Multi-platform guitar,
+    /// hidraw (e.g. /dev/hidraw3) for PlayStation/Xbox guitars.
+    /// Auto-detected if omitted.
     #[arg(long)]
     device: Option<PathBuf>,
     /// Seconds to wait for the device to appear.
@@ -53,6 +61,36 @@ struct DeviceArgs {
     /// Print every command sent.
     #[arg(long, short)]
     verbose: bool,
+    /// Accept that support for the PlayStation and Xbox guitars is
+    /// untested. Required with those updaters.
+    #[arg(long)]
+    untested: bool,
+}
+
+/// A loaded updater of either kind.
+enum Loaded {
+    /// Multi-platform guitar (JieLi).
+    Multi(Package),
+    /// PlayStation / Xbox guitars (HID).
+    Console(HjzPackage),
+}
+
+fn load(exe: &std::path::Path) -> Result<Loaded> {
+    let data = std::fs::read(exe).map_err(|e| anyhow::anyhow!("reading {}: {e}", exe.display()))?;
+    if HjzPackage::is_hjz(&data) {
+        Ok(Loaded::Console(HjzPackage::from_exe(&data)?))
+    } else {
+        Ok(Loaded::Multi(Package::from_exe(&data)?))
+    }
+}
+
+/// Ask a yes/no question on the terminal; true for "y".
+fn confirm(prompt: &str) -> Result<bool> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(line.trim().eq_ignore_ascii_case("y"))
 }
 
 #[derive(Subcommand)]
@@ -92,14 +130,23 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
-        Cmd::Info { exe } => info(&load_exe(&exe)?),
-        Cmd::Extract { exe, out } => {
-            load_exe(&exe)?.extract_to(&out)?;
-            println!("Wrote files to {}", out.display());
-            Ok(())
-        }
+        Cmd::Info { exe } => match load(&exe)? {
+            Loaded::Multi(pkg) => info(&pkg),
+            Loaded::Console(pkg) => console::info(&pkg),
+        },
+        Cmd::Extract { exe, out } => match load(&exe)? {
+            Loaded::Multi(pkg) => {
+                pkg.extract_to(&out)?;
+                println!("Wrote files to {}", out.display());
+                Ok(())
+            }
+            Loaded::Console(pkg) => console::extract(&pkg, &out),
+        },
         Cmd::Probe(a) => {
-            let pkg = load_exe(&a.exe)?;
+            let pkg = match load(&a.exe)? {
+                Loaded::Multi(pkg) => pkg,
+                Loaded::Console(pkg) => return console::probe(&pkg, &a),
+            };
             connect(&pkg, &a)?;
             println!(
                 "\nProbe finished; nothing was written. The device is now running the RAM loader:"
@@ -107,7 +154,10 @@ fn run(cli: Cli) -> Result<()> {
             println!("unplug it (and power it off) to return to normal operation.");
             Ok(())
         }
-        Cmd::Flash { dev: a, yes, force } => flash(&load_exe(&a.exe)?, &a, yes, force),
+        Cmd::Flash { dev: a, yes, force } => match load(&a.exe)? {
+            Loaded::Multi(pkg) => flash(&pkg, &a, yes, force),
+            Loaded::Console(pkg) => console::flash(&pkg, &a, yes),
+        },
     }
 }
 
@@ -225,14 +275,10 @@ fn flash(pkg: &Package, a: &DeviceArgs, yes: bool, force: bool) -> Result<()> {
         plan.pid
     );
 
-    if !yes {
-        print!("Erase and reflash the device now? Do not unplug it during the update. [y/N] ");
-        std::io::stdout().flush()?;
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line)?;
-        if !line.trim().eq_ignore_ascii_case("y") {
-            bail!("aborted; nothing was written");
-        }
+    if !yes
+        && !confirm("Erase and reflash the device now? Do not unplug it during the update. [y/N] ")?
+    {
+        bail!("aborted; nothing was written");
     }
 
     let mut last = u32::MAX;

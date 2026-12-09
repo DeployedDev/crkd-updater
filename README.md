@@ -2,7 +2,7 @@
 
 A Linux firmware updater for the CRKD Multi-platform guitar controller and its wireless receiver. These devices use a JieLi AC695x chip. The tool does not ship any firmware. It takes it from an official CRKD Multi-platform guitar updater, e.g. `crkd-guitar-multi-updater-v3.3.exe`.
 
-**The PlayStation and Xbox guitars are not supported.** Their updaters (e.g. `crkd-guitar-ps-updater-v2.4.0.exe`, `crkd-guitar-xbox-updater-v3.2.exe`) contain no JieLi firmware. They update the guitar over USB HID through a different vendor library (`HJZAppDLL`), probably for a different chip. Both tools recognise these updaters and say they are unsupported.
+**The PlayStation and Xbox guitars have experimental, untested support in the command-line tool only.** See [PlayStation and Xbox guitars](#playstation-and-xbox-guitars-experimental-untested).
 
 > **Status:** tested with the v3.3 updater on a CRKD Multi-platform guitar (product ID `P26_14F5_001H`) and its wireless receiver (`JTA_5DL09_001D`). Both flashed successfully and restarted into working firmware. The guitar protocol also matches a USB capture of the official updater byte for byte. A failed flash should leave the device in USB boot mode, where you can retry, but there is no guarantee.
 
@@ -136,10 +136,36 @@ As a safety check, the device's product ID must be one the official app accepts 
 - Guitar: `P20_4A05_001H`, `P26_0DF0_001H`, `P26_T010_001H`, `P26_13F4_001H`, `P26_14F5_001H`
 - Receiver: `JTA_5DL09_001D`
 
+## PlayStation and Xbox guitars (experimental, untested)
+
+> **Warning:** this support has **never been run against a real device**. It was written from a reading of CRKD's Windows updaters, with no USB capture to check it against. It may fail part-way, or leave the device needing CRKD's official updater on Windows to recover. Use it at your own risk. Reports from anyone who tries it, successful or not, are very welcome.
+
+CRKD's console updaters (`crkd-guitar-ps-updater-*.exe`, `crkd-guitar-xbox-updater-*.exe`) work differently from the Multi-platform one. They update the device over USB HID through a vendor library (`HJZApp.dll`). Both updaters carry firmware for all eight variants: the Xbox guitar in black, blue and green, the PlayStation guitar in black and red, and the three receivers (Xbox black, Xbox green, PlayStation). The Xbox updater has older PlayStation guitar firmware.
+
+Only the command-line tool supports them, and `probe` and `flash` refuse to run without `--untested`:
+
+```sh
+$B info  crkd-guitar-xbox-updater-v3.2.exe                     # variants, chips and images
+$B probe crkd-guitar-xbox-updater-v3.2.exe --untested          # ID query only; writes nothing
+$B flash crkd-guitar-xbox-updater-v3.2.exe --untested          # guitar
+$B flash crkd-guitar-xbox-updater-v3.2.exe --untested --target dongle
+```
+
+Put the device into update mode as the official updater describes: hold Menu while plugging the USB-C cable into the powered-off guitar, or hold Sync while plugging in the receiver.
+
+**How it works, as far as the updater shows:**
+
+- A device has two or three chips, each with its own firmware image. In update mode each chip appears as a HID device with the USB ID `2f24:0001`, `0351:0001` or `3651:0001`, and answers an ID query with its chip ID. The tool works out the variant from the first chip's ID.
+- Each image is a header, a per-chunk checksum table, an encrypted payload and an MD5. The tool sends each 1 KiB chunk as 16 raw 64-byte reports and checks the device's checksum for it. The chunk holding the vector table is written last. There are three protocol versions, chosen by the version the device reports.
+- After one chip is done, the device re-enumerates as the next chip; the tool waits up to 30 s for it.
+- After a guitar update, the guitar body updates the fret neck itself: power the guitar off, unplug everything, hold Green, Yellow and Orange, and power it on with the CRKD Home button.
+
+The code is in `crates/crkd-core/src/hjz.rs` (firmware), `hjz_proto.rs` (protocol) and `hidraw.rs` (transport). The protocol code is tested against a simulated device, which checks the packet layouts and their order but not whether a real device behaves this way.
+
 ## Limitations
 
 - Only the br23 / AC695x loader is wired up, which is the chip both images target.
-- Only Multi-platform updaters are supported; the PlayStation and Xbox updaters use an unrelated HID-based update method (see above). Supporting them would mean reverse-engineering that protocol, ideally from a USB capture of the official updater.
+- PlayStation and Xbox guitar support is untested (see below), and the GUI does not offer it.
 
 ## License
 

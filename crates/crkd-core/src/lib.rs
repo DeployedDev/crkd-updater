@@ -6,6 +6,9 @@
 //! layers (ciphers, container formats, transport and protocol).
 
 pub mod firmware;
+pub mod hidraw;
+pub mod hjz;
+pub mod hjz_proto;
 pub mod jl;
 pub mod proto;
 pub mod scsi;

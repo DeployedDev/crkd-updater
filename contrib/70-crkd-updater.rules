@@ -2,3 +2,9 @@
 # "UBOOT1.00"), so crkd-updater and crkd-updater-gui run without root.
 SUBSYSTEM=="scsi_generic", ATTRS{model}=="UBOOT1.00*", TAG+="uaccess"
 SUBSYSTEM=="block", ATTRS{model}=="UBOOT1.00*", TAG+="uaccess"
+
+# CRKD PlayStation/Xbox guitars and receivers in update mode (HID). The
+# USB IDs come from the chip table in CRKD's console updaters. Untested.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2f24", ATTRS{idProduct}=="0001", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0351", ATTRS{idProduct}=="0001", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3651", ATTRS{idProduct}=="0001", TAG+="uaccess"

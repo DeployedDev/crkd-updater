@@ -10,6 +10,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 crkd-core = { path = "crates/crkd-core" }
 aes = "0.8"
+md-5 = "0.10"
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 getrandom = "0.2"
