@@ -1,6 +1,6 @@
 //! Minimal Linux SCSI generic (SG_IO) transport and device discovery.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -43,6 +43,28 @@ pub enum Data<'a> {
     In(&'a mut [u8]),
     Out(&'a [u8]),
 }
+
+/// A SCSI command that reached the kernel but did not complete successfully.
+#[derive(Debug)]
+pub struct ScsiError {
+    pub status: u8,
+    /// Non-zero when the USB host side failed (e.g. the device went away).
+    pub host_status: u16,
+    pub driver_status: u16,
+    pub sense: Vec<u8>,
+}
+
+impl std::fmt::Display for ScsiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SCSI status={:#x} host={:#x} driver={:#x} sense={:02x?}",
+            self.status, self.host_status, self.driver_status, self.sense
+        )
+    }
+}
+
+impl std::error::Error for ScsiError {}
 
 pub struct ScsiDevice {
     file: File,
@@ -110,15 +132,13 @@ impl ScsiDevice {
             return Err(std::io::Error::last_os_error()).context("SG_IO ioctl failed");
         }
         if hdr.status != 0 || hdr.host_status != 0 || (hdr.driver_status & !0x08) != 0 {
-            bail!(
-                "SCSI command {:02x} {:02x} failed: status={:#x} host={:#x} driver={:#x} sense={:02x?}",
-                cdb[0],
-                cdb.get(1).copied().unwrap_or(0),
-                hdr.status,
-                hdr.host_status,
-                hdr.driver_status,
-                &sense[..hdr.sb_len_wr as usize]
-            );
+            return Err(ScsiError {
+                status: hdr.status,
+                host_status: hdr.host_status,
+                driver_status: hdr.driver_status,
+                sense: sense[..hdr.sb_len_wr as usize].to_vec(),
+            }
+            .into());
         }
         Ok(())
     }

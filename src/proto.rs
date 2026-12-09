@@ -100,6 +100,8 @@ pub struct Device {
     session: Option<Session>,
     counter: u32,
     pub verbose: bool,
+    /// Raw (still encrypted) bytes of the last data-in transfer, for diagnostics.
+    last_raw: Vec<u8>,
 }
 
 impl Device {
@@ -109,6 +111,7 @@ impl Device {
             session: None,
             counter: random::<1>()[0] as u32,
             verbose: false,
+            last_raw: Vec::new(),
         }
     }
 
@@ -125,14 +128,23 @@ impl Device {
         enc(&mut cdb[1..15], ((c as u16) << 8) | (!c as u16 & 0xff), 0);
     }
 
-    fn send(&mut self, mut cdb: [u8; 16], data: Data, out_base: u32) -> Result<()> {
+    fn send(&mut self, cdb: [u8; 16], data: Data, out_base: u32) -> Result<()> {
+        let (op, sub) = (cdb[0], cdb[1]);
+        self.send_raw(cdb, data, out_base)
+            .with_context(|| format!("command {op:02x} {sub:02x} failed"))
+    }
+
+    fn send_raw(&mut self, mut cdb: [u8; 16], data: Data, out_base: u32) -> Result<()> {
+        if self.verbose {
+            eprintln!("  cmd {:02x?}", cdb);
+        }
         if self.session.is_some() {
             self.obfuscate(&mut cdb);
         } else if cdb[15] == 0 {
             cdb[15] = random::<1>()[0];
         }
-        if self.verbose {
-            eprintln!("  cdb {:02x?}", cdb);
+        if self.verbose && self.session.is_some() {
+            eprintln!("  obfuscated {:02x?}", cdb);
         }
         match data {
             Data::Out(buf) if self.session.is_some() => {
@@ -142,6 +154,7 @@ impl Device {
             }
             Data::In(buf) => {
                 self.scsi.exec(&cdb, Data::In(buf))?;
+                self.last_raw = buf.to_vec();
                 if let Some(s) = &self.session {
                     s.decrypt(buf);
                 }
@@ -306,10 +319,27 @@ impl Device {
         c[1] = 0x86;
         self.send_retry(c, Data::In(&mut buf), 0)?;
         let s = &buf[..0xc4];
-        ensure!(
-            crc16(&s[2..]) == u16le(s, 0) && u16le(s, 2) == 0,
-            "device status block invalid (CRC/flags)"
-        );
+        let problem = if crc16(&s[2..]) != u16le(s, 0) {
+            Some(format!(
+                "status block CRC mismatch (stored {:04x}, computed {:04x})",
+                u16le(s, 0),
+                crc16(&s[2..])
+            ))
+        } else if u16le(s, 2) != 0 {
+            Some(format!(
+                "device rejected the firmware's authentication data (status {:#06x}). \
+                 The chip is most likely keyed for a different firmware: check that this \
+                 updater is the one CRKD provides for your exact controller model",
+                u16le(s, 2)
+            ))
+        } else {
+            None
+        };
+        if let Some(p) = problem {
+            eprintln!("raw status reply:\n{}", hexdump(&self.last_raw));
+            eprintln!("decrypted status reply:\n{}", hexdump(&buf));
+            bail!("{p}");
+        }
         let mut st = DeviceStatus {
             pid: None,
             vid: None,
@@ -358,8 +388,16 @@ impl Device {
         Ok(())
     }
 
-    fn reset(&mut self, delay_ms: u32) -> Result<()> {
-        self.cmd16(Self::cdb(OP_CMD, 0x0c, delay_ms, 0)).map(|_| ())
+    /// Tell the loader to restart the device into its firmware after
+    /// `delay_ms`. Sent once: the device often restarts before the reply
+    /// arrives, and then drops off the bus. Returns `Ok(false)` in that case.
+    pub fn reset(&mut self, delay_ms: u32) -> Result<bool> {
+        let mut r = [0u8; 16];
+        match self.send(Self::cdb(OP_CMD, 0x0c, delay_ms, 0), Data::In(&mut r), 0) {
+            Ok(()) => Ok(true),
+            Err(e) if is_disconnect(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Write `img` to flash using the DLL's ordering: the header sector is
@@ -444,18 +482,58 @@ impl Device {
             progress(total, total);
             break;
         }
-        if let Err(e) = self.reset(2000) {
-            eprintln!(
-                "note: reset command returned an error ({e:#}); replug the device if it does not restart"
-            );
-        }
         Ok(())
     }
+}
+
+/// True if the error means the device went away mid-command: the node
+/// vanished (ENODEV) or the USB host side failed the transfer.
+fn is_disconnect(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>()
+            .and_then(|io| io.raw_os_error())
+            == Some(libc::ENODEV)
+            || c.downcast_ref::<crate::scsi::ScsiError>()
+                .is_some_and(|s| s.host_status != 0)
+    })
+}
+
+fn hexdump(b: &[u8]) -> String {
+    b.chunks(16)
+        .enumerate()
+        .map(|(i, l)| {
+            let h: Vec<String> = l.iter().map(|x| format!("{x:02x}")).collect();
+            format!("{:04x}: {}", i * 16, h.join(" "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scsi_err(status: u8, host_status: u16) -> anyhow::Error {
+        anyhow::Error::from(crate::scsi::ScsiError {
+            status,
+            host_status,
+            driver_status: 0,
+            sense: vec![],
+        })
+        .context("command fc 0c failed")
+    }
+
+    #[test]
+    fn disconnect_detection() {
+        // What the receiver produced after its reset command (DID_ERROR).
+        assert!(is_disconnect(&scsi_err(0, 0x7)));
+        // What the guitar produced: the device node had already gone.
+        let enodev = anyhow::Error::from(std::io::Error::from_raw_os_error(libc::ENODEV))
+            .context("SG_IO ioctl failed");
+        assert!(is_disconnect(&enodev));
+        // A device-reported failure (CHECK CONDITION) is a real error.
+        assert!(!is_disconnect(&scsi_err(0x2, 0)));
+    }
 
     #[test]
     fn session_roundtrip() {

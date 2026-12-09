@@ -121,11 +121,13 @@ impl Ufw {
         Ok(&t.data[..32])
     }
 
-    /// Auth blob sent with command FC85: 32 tail bytes + their CRC16 (LE).
+    /// Auth blob sent with command FC85: the CRC16 (LE) of the first 32
+    /// tail bytes, followed by those bytes. The CRC comes first (confirmed
+    /// against a USB capture of the official updater).
     pub fn auth_blob(&self) -> Result<Vec<u8>> {
         let t = self.tail()?;
-        let mut v = t.to_vec();
-        v.extend_from_slice(&crc16(t).to_le_bytes());
+        let mut v = crc16(t).to_le_bytes().to_vec();
+        v.extend_from_slice(t);
         Ok(v)
     }
 
@@ -544,4 +546,34 @@ impl Package {
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The FC85 payload the official updater sent in a USB capture.
+    #[test]
+    fn auth_blob_matches_official_updater() {
+        let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crkd-guitar-multi-updater-v3.3.exe");
+        let Ok(data) = std::fs::read(&exe) else {
+            eprintln!("skipping: {} not present", exe.display());
+            return;
+        };
+        let pkg = Package::from_exe(&data).unwrap();
+        let guitar = pkg
+            .ufws
+            .iter()
+            .find(|u| u.product_id() == "P26_14F5_001H")
+            .unwrap();
+        let expected = "5f27203413d65997fa2e6f41768928f01eb81c4bb54a24a58a865af9945757a32e98";
+        let got: String = guitar
+            .auth_blob()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(got, expected);
+    }
 }

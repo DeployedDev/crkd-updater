@@ -2,7 +2,7 @@
 
 A Linux firmware updater for CRKD guitar controllers and their wireless receivers. These devices use a JieLi AC695x chip. The tool does not ship any firmware. It takes it from an official CRKD updater, e.g. `crkd-guitar-multi-updater-v3.3.exe`.
 
-> **Status:** the firmware extraction is verified. The USB protocol was reconstructed from the vendor DLL but **has not yet been tested on real hardware**. Run `probe` before `flash`. A failed flash should leave the device in USB boot mode, where you can retry, but there is no guarantee.
+> **Status:** tested with the v3.3 updater on a CRKD Multi-platform guitar (product ID `P26_14F5_001H`) and its wireless receiver (`JTA_5DL09_001D`). Both flashed successfully and restarted into working firmware. The guitar protocol also matches a USB capture of the official updater byte for byte. A failed flash should leave the device in USB boot mode, where you can retry, but there is no guarantee.
 
 ## Usage
 
@@ -82,7 +82,7 @@ It uses vendor SCSI commands over SG_IO, as the DLL does:
 4. **Device queries**
    - `FC 0A`: flash ID and size.
    - `FC 14`: USB buffer size.
-   - `FC 85`: authenticate with the `tail.bin` blob.
+   - `FC 85`: authenticate with the CRC16 of `tail.bin` bytes 0–31, followed by those bytes.
    - `FC 86`: status block, which holds the product ID and image layout currently on the device.
 5. **Write**
    1. Back up the header to `0x1000`.
@@ -101,7 +101,3 @@ As a safety check, the device's product ID must be one the official app accepts 
 ## Limitations
 
 - Only the br23 / AC695x loader is wired up, which is the chip both images target.
-- Not exercised against hardware yet. The parts most likely to need adjustment are:
-  - the handshake reply decoding;
-  - the exact SCSI transfer lengths;
-  - Linux usb-storage quirks. If the kernel itself chokes on the device, an sg node usually still works.

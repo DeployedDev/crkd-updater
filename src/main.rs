@@ -391,6 +391,13 @@ fn flash(pkg: &Package, a: &DeviceArgs, yes: bool, force: bool) -> Result<()> {
             let _ = std::io::stdout().flush();
         }
     })?;
-    println!("\nUpdate complete. The device has been told to restart.");
+    println!();
+    match dev.reset(2000) {
+        Ok(_) => println!("Update complete. The device is restarting into the new firmware."),
+        Err(e) => println!(
+            "Update complete, but the restart command failed ({e:#}).\n\
+             Unplug the device and power it on normally."
+        ),
+    }
     Ok(())
 }
