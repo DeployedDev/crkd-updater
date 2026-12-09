@@ -22,6 +22,7 @@ const NOTICE: &str =
 
 #[derive(Parser)]
 #[command(
+    name = "crkd-updater",
     version,
     about = "Update CRKD guitar controller firmware from an official updater .exe",
     after_help = NOTICE

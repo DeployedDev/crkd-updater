@@ -1,4 +1,4 @@
-# crkd-updater
+# CRKD Guitar Firmware Updater for Linux
 
 > **Unofficial, third-party tool.** crkd-updater is not made, endorsed or supported by CRKD, and is not affiliated with CRKD in any way. It was written independently by studying CRKD's public Windows updaters. Use it at your own risk; if something goes wrong, CRKD's official updater on Windows is the supported way to recover. CRKD, PlayStation and Xbox are trademarks of their respective owners.
 
@@ -25,6 +25,12 @@ cargo build --release
 ```
 
 ### Graphical updater
+
+<p>
+  <img src="docs/screenshots/devices.png" width="32%" alt="Guitar and receiver detected in update mode, guitar selected">
+  <img src="docs/screenshots/updating.png" width="32%" alt="Update in progress">
+  <img src="docs/screenshots/neck-update.png" width="32%" alt="Fret neck update steps shown after a guitar update">
+</p>
 
 ```sh
 ./target/release/crkd-updater-gui [crkd-guitar-multi-updater-v3.3.exe]
@@ -180,7 +186,7 @@ The code is in `crates/crkd-core/src/hjz.rs` (firmware), `hjz_proto.rs` (protoco
 ## Limitations
 
 - Only the br23 / AC695x loader is wired up, which is the chip both images target.
-- PlayStation and Xbox guitar support is untested (see below), and the GUI does not offer it.
+- PlayStation and Xbox guitar support is untested (see above), and the GUI does not offer it.
 
 ## Development
 
