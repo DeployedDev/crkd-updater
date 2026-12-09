@@ -9,14 +9,14 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 crkd-core = { path = "crates/crkd-core" }
-aes = "0.8"
-md-5 = "0.10"
-anyhow = "1.0.104"
-clap = { version = "4.6.7", features = ["derive"] }
-getrandom = "0.2"
+aes = "0.9.4"
+md-5 = "0.11.0"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+getrandom = "0.4.4"
 libc = "0.2.191"
 iced = { version = "0.14", features = ["smol"] }
-rfd = "0.17"
+rfd = "0.18.0"
 
 [profile.release]
 # Smaller release binaries: drop symbol tables.

@@ -4,7 +4,7 @@
 use crate::jl::{crc8_maxim, crc16, cstr, enc, u16le, u32le};
 use crate::scsi::{Data, ScsiDevice};
 use aes::Aes128;
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
+use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use anyhow::{Context, Result, bail, ensure};
 use std::thread::sleep;
 use std::time::Duration;
@@ -19,7 +19,7 @@ const RETRIES: usize = 3;
 
 fn random<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    getrandom::getrandom(&mut b).expect("OS random source unavailable");
+    getrandom::fill(&mut b).expect("OS random source unavailable");
     b
 }
 
@@ -31,8 +31,8 @@ struct Session {
 impl Session {
     fn new(nonce: &[u8; 16]) -> Session {
         let crc = crc16(nonce);
-        let mut k = GenericArray::clone_from_slice(nonce);
-        Aes128::new(GenericArray::from_slice(AES_KEY)).encrypt_block(&mut k);
+        let mut k = Array::from(*nonce);
+        Aes128::new(&Array::from(*AES_KEY)).encrypt_block(&mut k);
         enc(&mut k, 0x1124, 0x2020);
         Session {
             aes: Aes128::new(&k),
@@ -56,10 +56,10 @@ impl Session {
         for (i, blk) in buf.as_chunks_mut::<16>().0.iter_mut().enumerate() {
             let off = (i * 16) as u32;
             let iv = Self::iv(off);
-            let b = GenericArray::from_mut_slice(blk);
-            self.aes.decrypt_block(b);
-            for (x, v) in b.iter_mut().zip(iv) {
-                *x ^= v;
+            let mut b = Array::from(*blk);
+            self.aes.decrypt_block(&mut b);
+            for (x, (y, v)) in blk.iter_mut().zip(b.iter().zip(iv)) {
+                *x = y ^ v;
             }
             enc(blk, self.crc, off);
         }
@@ -73,7 +73,9 @@ impl Session {
             for (x, v) in blk.iter_mut().zip(iv) {
                 *x ^= v;
             }
-            self.aes.encrypt_block(GenericArray::from_mut_slice(blk));
+            let mut b = Array::from(*blk);
+            self.aes.encrypt_block(&mut b);
+            blk.copy_from_slice(&b);
         }
     }
 }
@@ -533,6 +535,31 @@ mod tests {
         assert!(is_disconnect(&enodev));
         // A device-reported failure (CHECK CONDITION) is a real error.
         assert!(!is_disconnect(&scsi_err(0x2, 0)));
+    }
+
+    /// Fixed vectors produced by the code that flashed real devices (before
+    /// the aes 0.9 migration), so a change to the cipher plumbing that
+    /// still round-trips is caught.
+    #[test]
+    fn session_known_answer() {
+        let nonce: [u8; 16] = core::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(5));
+        let s = Session::new(&nonce);
+        let plain: Vec<u8> = (0..64u32).map(|i| (i * 11 + 3) as u8).collect();
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let mut c = plain.clone();
+        s.encrypt(&mut c, 0x2000);
+        assert_eq!(
+            hex(&c),
+            "8f335100744fabb8deb163a5c0a3741a2284e58fdacfc1750373d544cba49ce0\
+             24bf58e2ebd7bfe65e650b3eb54ef8cbb4ae342ac37f97b50a03ebc9f20bf889"
+        );
+        let mut d = plain;
+        s.decrypt(&mut d);
+        assert_eq!(
+            hex(&d),
+            "6ae7abef5d0cd0492ca46d81f06ca4844bfd3c14e4a976377a675caac612b822\
+             b26b0cdbe68584174b02b35e193869a96df75c65b118da401f5bc9efabe4476b"
+        );
     }
 
     #[test]
