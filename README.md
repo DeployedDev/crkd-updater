@@ -24,7 +24,11 @@ cargo build --release
 ./target/release/crkd-updater-gui [crkd-guitar-multi-updater-v3.3.exe]
 ```
 
-Choose the official updater .exe (it is picked up automatically if one is in the current directory, or given as an argument), choose the guitar or the wireless receiver, and put the device into update mode. **Check device** connects and reads the device's status without writing anything; **Update firmware** asks for confirmation, then flashes and shows progress.
+Choose the official updater .exe (it is picked up automatically if one is in the current directory, or given as an argument), then put the guitar, the receiver, or both into update mode and plug them in.
+
+The GUI identifies every device it detects: it starts the RAM loader, authenticates and reads the product ID, but writes nothing. It lists only the devices it found, labelled guitar or receiver, and offers to update the selected one. It refuses to do anything while a device is still being identified, while a device could not be identified or opened, or when two guitars or two receivers are connected. There is no product-ID override. A device that has been identified stays in RAM-loader mode, so replug it if you decide not to update it.
+
+To identify a device, the GUI has to start the loader before it knows the device type. It uses the guitar firmware's loader settings for this. In the v3.3 updater they differ from the receiver's only in the brown-out voltage threshold (2.6 V vs 2.3 V), which doesn't matter on USB power. The receiver has been identified this way on real hardware.
 
 ### Command line
 

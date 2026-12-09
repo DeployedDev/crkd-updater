@@ -39,6 +39,14 @@ impl Target {
         }
     }
 
+    /// The target whose firmware the official updater accepts for a device
+    /// reporting this product ID.
+    pub fn from_pid(pid: &str) -> Option<Target> {
+        Target::ALL
+            .into_iter()
+            .find(|t| t.allowed_pids().contains(&pid))
+    }
+
     /// Product IDs the official updater accepts for this target.
     pub fn allowed_pids(self) -> &'static [&'static str] {
         match self {
@@ -150,6 +158,58 @@ pub fn connect<'a>(
     log: &mut dyn FnMut(&str),
 ) -> Result<Connection<'a>> {
     let ufw = pkg.firmware_for(target)?;
+    let (dev, status, flash) = open_session(pkg, ufw, path, verbose, log)?;
+    Ok(Connection {
+        dev,
+        target,
+        ufw,
+        status,
+        flash,
+    })
+}
+
+/// Connect to a device of unknown type and work out from its product ID
+/// whether it is a guitar or a receiver. Writes nothing to flash.
+///
+/// The RAM loader needs a configuration block and an auth blob before the
+/// device can say what it is, so this uses the guitar firmware's. In the
+/// v3.3 updater the two firmwares' auth data is identical and their loader
+/// configuration differs only in the VDDIO brown-out threshold (2.6 V vs
+/// 2.3 V), which is irrelevant on USB power.
+pub fn identify<'a>(
+    pkg: &'a Package,
+    path: &Path,
+    log: &mut dyn FnMut(&str),
+) -> Result<Connection<'a>> {
+    let probe_ufw = pkg.firmware_for(Target::Guitar).or_else(|_| {
+        pkg.ufws
+            .first()
+            .context("this updater contains no firmware")
+    })?;
+    let (dev, status, flash) = open_session(pkg, probe_ufw, path, false, log)?;
+    let pid = status
+        .pid
+        .clone()
+        .context("the device reports no product ID (blank flash?), so its type is unknown")?;
+    let target = Target::from_pid(&pid)
+        .with_context(|| format!("product ID {pid} is not a device this updater supports"))?;
+    let ufw = pkg.firmware_for(target)?;
+    Ok(Connection {
+        dev,
+        target,
+        ufw,
+        status,
+        flash,
+    })
+}
+
+fn open_session(
+    pkg: &Package,
+    ufw: &Ufw,
+    path: &Path,
+    verbose: bool,
+    log: &mut dyn FnMut(&str),
+) -> Result<(Device, DeviceStatus, FlashInfo)> {
     let mut dev = Device::new(ScsiDevice::open(path)?);
     dev.verbose = verbose;
 
@@ -216,13 +276,7 @@ pub fn connect<'a>(
         status.vid.as_deref().unwrap_or("?"),
         status.mode
     ));
-    Ok(Connection {
-        dev,
-        target,
-        ufw,
-        status,
-        flash,
-    })
+    Ok((dev, status, flash))
 }
 
 impl Connection<'_> {

@@ -1,24 +1,27 @@
 //! Graphical firmware updater for CRKD guitar controllers, built on
 //! `crkd-core` and iced.
+//!
+//! Every device found in update mode is identified on its own worker thread
+//! (RAM loader, session, product ID; nothing is written). The worker keeps
+//! the connection open and flashes over it only when told to.
 
 use crkd_core::Package;
-use crkd_core::scsi::{self, Candidate};
-use crkd_core::updater::{self, Target, load_exe};
-use iced::futures::channel::mpsc;
-use iced::widget::{
-    button, checkbox, column, container, progress_bar, radio, row, rule, scrollable, space, text,
-};
-use iced::{Element, Font, Length, Subscription, Task, time};
+use crkd_core::scsi;
+use crkd_core::updater::{self, Connection, Target, load_exe};
+use iced::futures::channel::mpsc as fmpsc;
+use iced::widget::{button, column, container, progress_bar, radio, row, rule, space, text};
+use iced::{Alignment, Element, Length, Subscription, Task, time};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 fn main() -> iced::Result {
     iced::application(App::new, App::update, App::view)
         .title("CRKD Firmware Updater")
         .subscription(App::subscription)
-        .window_size((680.0, 760.0))
+        .window_size((680.0, 600.0))
         .run()
 }
 
@@ -32,15 +35,16 @@ impl fmt::Debug for Pkg {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Op {
-    Probe,
-    Flash,
-}
-
+/// Events from a device worker thread.
 #[derive(Debug, Clone)]
 enum WorkerEvent {
     Log(String),
+    Identified {
+        target: Target,
+        pid: String,
+        flash_kib: u32,
+    },
+    IdentifyFailed(String),
     Progress(u32, u32),
     Done(Result<String, String>),
 }
@@ -50,20 +54,48 @@ enum Message {
     Browse,
     Picked(Option<PathBuf>),
     Loaded(PathBuf, Result<Pkg, String>),
-    TargetSelected(Target),
+    Select(Target),
     Tick,
-    Probe,
     AskFlash,
     CancelFlash,
     ConfirmFlash,
-    ForceToggled(bool),
-    Worker(WorkerEvent),
+    Worker(PathBuf, WorkerEvent),
+}
+
+enum DevState {
+    Identifying,
+    Identified {
+        target: Target,
+        pid: String,
+        flash_kib: u32,
+    },
+    Failed(String),
+    /// Flashed (or tried) in this session. Its connection is closed, so it
+    /// is not offered again until it is replugged.
+    Updated,
+}
+
+struct Dev {
+    state: DevState,
+    /// Sending on this tells the worker to flash. Dropping it (when the
+    /// device disappears) makes the worker close the connection and exit.
+    flash_tx: mpsc::Sender<()>,
 }
 
 enum Job {
     Idle,
-    Running(Op),
+    Flashing(PathBuf),
     Finished(Result<String, String>),
+}
+
+/// Whether the connected devices allow an update, and if not, why.
+enum Readiness {
+    NoFirmware,
+    NoDevice,
+    Identifying,
+    Failed,
+    Duplicate(Target),
+    Ready,
 }
 
 struct App {
@@ -71,15 +103,11 @@ struct App {
     pkg: Option<Pkg>,
     load_error: Option<String>,
     loading: bool,
-    target: Target,
-    devices: Vec<Candidate>,
-    /// Whether the single detected device node can be opened read-write.
-    device_accessible: bool,
+    selected: Option<Target>,
+    devices: BTreeMap<PathBuf, Dev>,
     job: Job,
-    log: Vec<String>,
-    progress: Option<f32>,
+    progress: f32,
     confirming: bool,
-    force: bool,
 }
 
 impl App {
@@ -89,14 +117,11 @@ impl App {
             pkg: None,
             load_error: None,
             loading: false,
-            target: Target::Guitar,
-            devices: Vec::new(),
-            device_accessible: true,
+            selected: None,
+            devices: BTreeMap::new(),
             job: Job::Idle,
-            log: Vec::new(),
-            progress: None,
+            progress: 0.0,
             confirming: false,
-            force: false,
         };
         let initial = std::env::args_os()
             .nth(1)
@@ -109,13 +134,72 @@ impl App {
         (app, Task::batch([task, Task::done(Message::Tick)]))
     }
 
-    fn busy(&self) -> bool {
-        matches!(self.job, Job::Running(_))
+    fn flashing(&self) -> bool {
+        matches!(self.job, Job::Flashing(_))
+    }
+
+    /// Identified devices of one type.
+    fn by_target(&self, t: Target) -> Vec<&Path> {
+        self.devices
+            .iter()
+            .filter(|(_, d)| matches!(d.state, DevState::Identified { target, .. } if target == t))
+            .map(|(p, _)| p.as_path())
+            .collect()
+    }
+
+    fn readiness(&self) -> Readiness {
+        if self.pkg.is_none() {
+            return Readiness::NoFirmware;
+        }
+        if self.devices.is_empty() {
+            return Readiness::NoDevice;
+        }
+        let states = || self.devices.values().map(|d| &d.state);
+        if states().any(|s| matches!(s, DevState::Identifying)) {
+            return Readiness::Identifying;
+        }
+        if states().any(|s| matches!(s, DevState::Failed(_))) {
+            return Readiness::Failed;
+        }
+        if let Some(t) = Target::ALL
+            .into_iter()
+            .find(|&t| self.by_target(t).len() > 1)
+        {
+            return Readiness::Duplicate(t);
+        }
+        Readiness::Ready
+    }
+
+    /// The device that would be flashed: exactly one identified device of
+    /// the selected type, with nothing unidentified or duplicated connected.
+    fn flash_candidate(&self) -> Option<PathBuf> {
+        if !matches!(self.readiness(), Readiness::Ready) || self.flashing() {
+            return None;
+        }
+        match self.by_target(self.selected?).as_slice() {
+            [p] => Some(p.to_path_buf()),
+            _ => None,
+        }
+    }
+
+    /// Keep the selection on a type that is actually connected.
+    fn fix_selection(&mut self) {
+        let present: Vec<Target> = Target::ALL
+            .into_iter()
+            .filter(|&t| !self.by_target(t).is_empty())
+            .collect();
+        if !self.selected.is_some_and(|t| present.contains(&t)) {
+            self.selected = present.first().copied();
+            self.confirming = false;
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Browse => {
+                if !self.devices.is_empty() || self.flashing() {
+                    return Task::none();
+                }
                 return Task::perform(
                     rfd::AsyncFileDialog::new()
                         .set_title("Choose an official CRKD updater")
@@ -124,7 +208,7 @@ impl App {
                     |f| Message::Picked(f.map(|h| h.path().to_path_buf())),
                 );
             }
-            Message::Picked(Some(path)) if !self.busy() => {
+            Message::Picked(Some(path)) if self.devices.is_empty() && !self.flashing() => {
                 self.loading = true;
                 self.load_error = None;
                 let p = path.clone();
@@ -145,6 +229,7 @@ impl App {
                     Ok(pkg) => {
                         self.pkg = Some(pkg);
                         self.load_error = None;
+                        return Task::done(Message::Tick);
                     }
                     Err(e) => {
                         self.pkg = None;
@@ -152,79 +237,134 @@ impl App {
                     }
                 }
             }
-            Message::TargetSelected(t) if !self.busy() => {
-                self.target = t;
+            Message::Select(t) if !self.flashing() => {
+                self.selected = Some(t);
                 self.confirming = false;
             }
-            Message::TargetSelected(_) => {}
-            Message::Tick => {
-                let devices = scsi::find_uboot_devices();
-                if devices.len() == 1
-                    && self.devices.first().map(|d| &d.dev) != Some(&devices[0].dev)
-                {
-                    self.device_accessible = can_open(&devices[0].dev);
-                }
-                self.devices = devices;
-            }
-            Message::Probe => return self.start(Op::Probe),
-            Message::AskFlash => self.confirming = true,
+            Message::Select(_) => {}
+            Message::Tick => return self.scan(),
+            Message::AskFlash => self.confirming = self.flash_candidate().is_some(),
             Message::CancelFlash => self.confirming = false,
             Message::ConfirmFlash => {
                 self.confirming = false;
-                return self.start(Op::Flash);
+                if let Some(path) = self.flash_candidate()
+                    && let Some(dev) = self.devices.get(&path)
+                    && dev.flash_tx.send(()).is_ok()
+                {
+                    self.progress = 0.0;
+                    note(format!("{}: starting update", short(&path)));
+                    self.job = Job::Flashing(path);
+                }
             }
-            Message::ForceToggled(v) => self.force = v,
-            Message::Worker(ev) => match ev {
-                WorkerEvent::Log(l) => self.log.push(l),
-                WorkerEvent::Progress(done, total) => {
-                    self.progress = Some(done as f32 / total.max(1) as f32)
-                }
-                WorkerEvent::Done(r) => {
-                    if let Job::Running(_) = self.job {
-                        match &r {
-                            Ok(m) => self.log.push(m.clone()),
-                            Err(e) => self.log.push(format!("Error: {e}")),
-                        }
-                        self.job = Job::Finished(r);
-                    }
-                }
-            },
+            Message::Worker(path, ev) => self.worker_event(path, ev),
         }
         Task::none()
     }
 
-    /// Run a probe or flash on a worker thread, streaming its events back.
-    fn start(&mut self, op: Op) -> Task<Message> {
-        let (Some(pkg), [device]) = (self.pkg.clone(), self.devices.as_slice()) else {
-            return Task::none();
-        };
-        if self.busy() {
+    fn worker_event(&mut self, path: PathBuf, ev: WorkerEvent) {
+        match ev {
+            WorkerEvent::Log(l) => note(format!("{}: {l}", short(&path))),
+            WorkerEvent::Identified {
+                target,
+                pid,
+                flash_kib,
+            } => {
+                if let Some(d) = self.devices.get_mut(&path) {
+                    note(format!("{}: identified as {target} ({pid})", short(&path)));
+                    d.state = DevState::Identified {
+                        target,
+                        pid,
+                        flash_kib,
+                    };
+                }
+                self.fix_selection();
+            }
+            WorkerEvent::IdentifyFailed(e) => {
+                note(format!("{}: error: {e}", short(&path)));
+                if let Some(d) = self.devices.get_mut(&path) {
+                    d.state = DevState::Failed(e);
+                }
+            }
+            WorkerEvent::Progress(done, total) => {
+                self.progress = done as f32 / total.max(1) as f32;
+            }
+            WorkerEvent::Done(r) => {
+                match &r {
+                    Ok(m) => note(format!("{}: {m}", short(&path))),
+                    Err(e) => note(format!("{}: error: {e}", short(&path))),
+                }
+                if matches!(&self.job, Job::Flashing(p) if *p == path) {
+                    self.job = Job::Finished(r);
+                }
+                // The connection is gone either way. It is forgotten once it
+                // leaves the bus, and identified afresh if it comes back.
+                if let Some(d) = self.devices.get_mut(&path) {
+                    d.state = DevState::Updated;
+                }
+                self.fix_selection();
+            }
+        }
+    }
+
+    /// Look for devices in update mode: start identifying new ones and
+    /// forget ones that went away.
+    fn scan(&mut self) -> Task<Message> {
+        if self.flashing() {
             return Task::none();
         }
-        let path = device.dev.clone();
-        let (target, force) = (self.target, self.force);
-        self.job = Job::Running(op);
-        self.progress = None;
-        self.log = vec![format!(
-            "Using {} ({} {})",
-            path.display(),
-            device.vendor,
-            device.model
-        )];
-
-        let (tx, rx) = mpsc::unbounded();
-        std::thread::spawn(move || {
-            let mut emit = |e: WorkerEvent| {
-                let _ = tx.unbounded_send(e);
-            };
-            let r = run_job(&pkg.0, target, &path, op, force, &mut emit);
-            emit(WorkerEvent::Done(r.map_err(|e| format!("{e:#}"))));
-        });
-        Task::run(rx, Message::Worker)
+        let found: Vec<PathBuf> = scsi::find_uboot_devices()
+            .into_iter()
+            .map(|c| c.dev)
+            .collect();
+        let before = self.devices.len();
+        self.devices.retain(|p, _| found.contains(p));
+        if self.devices.len() != before {
+            self.fix_selection();
+        }
+        let Some(pkg) = self.pkg.clone() else {
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+        for path in found {
+            if self.devices.contains_key(&path) {
+                continue;
+            }
+            if matches!(self.job, Job::Finished(_)) {
+                self.job = Job::Idle;
+            }
+            let (flash_tx, flash_rx) = mpsc::channel();
+            if !can_open(&path) {
+                // Listed as failed, so nothing proceeds while it is there.
+                self.devices.insert(
+                    path,
+                    Dev {
+                        state: DevState::Failed(
+                            "cannot open the device. Run as root or install the udev rule (see README)."
+                                .into(),
+                        ),
+                        flash_tx,
+                    },
+                );
+                continue;
+            }
+            let (tx, rx) = fmpsc::unbounded();
+            let (pkg, p) = (pkg.clone(), path.clone());
+            std::thread::spawn(move || device_worker(&pkg.0, &p, tx, flash_rx));
+            self.devices.insert(
+                path.clone(),
+                Dev {
+                    state: DevState::Identifying,
+                    flash_tx,
+                },
+            );
+            note(format!("{}: found, identifying…", short(&path)));
+            tasks.push(Task::run(rx, move |e| Message::Worker(path.clone(), e)));
+        }
+        Task::batch(tasks)
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        if self.busy() {
+        if self.flashing() {
             Subscription::none()
         } else {
             time::every(Duration::from_secs(1)).map(|_| Message::Tick)
@@ -232,7 +372,7 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let busy = self.busy();
+        let flashing = self.flashing();
 
         // 1. Firmware source.
         let exe_name = self
@@ -247,77 +387,115 @@ impl App {
                 .style(text::danger)
                 .into()
         } else if let Some(pkg) = &self.pkg {
-            match pkg.0.firmware_for(self.target) {
-                Ok(u) => text(format!(
-                    "{} firmware for {} (chip {})",
-                    self.target,
-                    u.product_id(),
-                    u.chip
-                ))
+            let parts: Vec<String> = Target::ALL
+                .into_iter()
+                .filter_map(|t| {
+                    let u = pkg.0.firmware_for(t).ok()?;
+                    Some(format!("{t} ({})", u.product_id()))
+                })
+                .collect();
+            text(format!("Contains firmware for: {}", parts.join(", ")))
                 .style(text::success)
-                .into(),
-                Err(e) => text(format!("{e:#}")).style(text::danger).into(),
-            }
+                .into()
         } else {
             text("Choose the official CRKD updater .exe to take the firmware from.").into()
+        };
+        let browse_hint: Element<_> = if self.devices.is_empty() {
+            space().into()
+        } else {
+            text("Unplug all devices to choose a different updater.")
+                .style(text::secondary)
+                .size(13)
+                .into()
         };
         let firmware = column![
             heading("1. Firmware"),
             row![
                 text(exe_name).width(Length::Fill),
-                button("Browse…").on_press_maybe((!busy).then_some(Message::Browse)),
+                button("Browse…").on_press_maybe(
+                    (self.devices.is_empty() && !flashing).then_some(Message::Browse)
+                ),
             ]
             .spacing(10)
-            .align_y(iced::Alignment::Center),
+            .align_y(Alignment::Center),
             firmware_line,
+            browse_hint,
         ]
         .spacing(8);
 
-        // 2. Device.
-        let targets = row(Target::ALL
-            .map(|t| radio(t.to_string(), t, Some(self.target), Message::TargetSelected).into()))
-        .spacing(24);
-        let steps = column(
-            self.target
-                .instructions()
-                .iter()
-                .enumerate()
-                .map(|(i, s)| text(format!("{}. {s}", i + 1)).into()),
-        )
-        .spacing(4);
-        let device_line: Element<_> = match self.devices.as_slice() {
-            [] => text("Waiting for a device in update mode…").into(),
-            [d] if !self.device_accessible => text(format!(
-                "Found {}, but it cannot be opened. Run as root or install the udev rule (see README).",
-                d.dev.display()
-            ))
-            .style(text::danger)
-            .into(),
-            [d] => text(format!("Found {} ({} {})", d.dev.display(), d.vendor, d.model))
-                .style(text::success)
+        // 2. Devices: only what was detected.
+        let mut device_rows = column![].spacing(8);
+        if self.devices.is_empty() {
+            device_rows = device_rows.push(text(if self.pkg.is_some() {
+                "No device in update mode found yet. To put one into update mode:"
+            } else {
+                "Choose an updater first. To put a device into update mode:"
+            }));
+            for t in Target::ALL {
+                device_rows = device_rows.push(text(format!("{t}:")));
+                for (i, s) in t.instructions().iter().enumerate() {
+                    device_rows = device_rows.push(text(format!("    {}. {s}", i + 1)).size(14));
+                }
+            }
+        }
+        for (path, d) in &self.devices {
+            let line: Element<_> = match &d.state {
+                DevState::Identifying => text(format!("{}: identifying…", path.display())).into(),
+                DevState::Failed(e) => text(format!("{}: {e}", path.display()))
+                    .style(text::danger)
+                    .into(),
+                DevState::Updated => text(format!(
+                    "{}: update finished; waiting for it to restart (replug it if it stays here).",
+                    path.display()
+                ))
+                .style(text::secondary)
                 .into(),
-            many => text(format!(
-                "{} devices in update mode are connected; connect only one.",
-                many.len()
-            ))
-            .style(text::danger)
-            .into(),
-        };
-        let device = column![heading("2. Device"), targets, steps, device_line].spacing(10);
+                DevState::Identified {
+                    target,
+                    pid,
+                    flash_kib,
+                } => radio(
+                    format!(
+                        "{target}  ({pid}, {flash_kib} KiB flash, {})",
+                        path.display()
+                    ),
+                    *target,
+                    self.selected,
+                    Message::Select,
+                )
+                .into(),
+            };
+            device_rows = device_rows.push(line);
+        }
+        let device = column![heading("2. Device"), device_rows].spacing(10);
 
         // 3. Update.
-        let ready =
-            !busy && self.pkg.is_some() && self.devices.len() == 1 && self.device_accessible;
-        let actions: Element<_> = if self.confirming {
+        let problem: Option<String> = match self.readiness() {
+            Readiness::Duplicate(t) => Some(format!(
+                "More than one {} is in update mode. Unplug all but one; nothing will be done until then.",
+                t.to_string().to_lowercase()
+            )),
+            Readiness::Failed => Some(
+                "A device could not be used (see above). Unplug it; nothing will be done until then."
+                    .into(),
+            ),
+            Readiness::NoFirmware | Readiness::NoDevice | Readiness::Identifying
+            | Readiness::Ready => None,
+        };
+        let candidate = self.flash_candidate();
+        let what = self
+            .selected
+            .map(|t| t.to_string().to_lowercase())
+            .unwrap_or_default();
+        let actions: Element<_> = if self.confirming && candidate.is_some() {
             column![
                 text(format!(
-                    "Erase and reflash the {}? Do not unplug it until the update finishes.",
-                    self.target.to_string().to_lowercase()
+                    "Erase and reflash the {what}? Do not unplug it until the update finishes."
                 )),
                 row![
                     button("Yes, update now")
                         .style(button::danger)
-                        .on_press_maybe(ready.then_some(Message::ConfirmFlash)),
+                        .on_press(Message::ConfirmFlash),
                     button("Cancel")
                         .style(button::secondary)
                         .on_press(Message::CancelFlash),
@@ -327,43 +505,31 @@ impl App {
             .spacing(8)
             .into()
         } else {
-            row![
-                button("Check device")
-                    .style(button::secondary)
-                    .on_press_maybe(ready.then_some(Message::Probe)),
-                button("Update firmware").on_press_maybe(ready.then_some(Message::AskFlash)),
-            ]
-            .spacing(10)
-            .into()
+            let label = if candidate.is_some() {
+                format!("Update {what}")
+            } else {
+                "Update firmware".into()
+            };
+            button(text(label))
+                .on_press_maybe(candidate.map(|_| Message::AskFlash))
+                .into()
         };
-        let force = checkbox(self.force)
-            .label("Skip the product ID check (only if you are sure the firmware fits)")
-            .on_toggle_maybe((!busy).then_some(Message::ForceToggled));
 
-        let status: Element<_> = match &self.job {
-            Job::Idle => space().into(),
-            Job::Running(Op::Probe) => text("Checking device…").into(),
-            Job::Running(Op::Flash) => column![
+        let status: Element<_> = match (&self.job, &problem) {
+            (Job::Flashing(_), _) => column![
                 text("Updating — do not unplug the device."),
-                progress_bar(0.0..=1.0, self.progress.unwrap_or(0.0)),
+                progress_bar(0.0..=1.0, self.progress),
             ]
             .spacing(6)
             .into(),
-            Job::Finished(Ok(m)) => text(m).style(text::success).into(),
-            Job::Finished(Err(e)) => text(format!("Failed: {e}")).style(text::danger).into(),
+            (_, Some(p)) => text(p.clone()).style(text::danger).into(),
+            (Job::Finished(Ok(m)), None) => text(m.as_str()).style(text::success).into(),
+            (Job::Finished(Err(e)), None) => {
+                text(format!("Failed: {e}")).style(text::danger).into()
+            }
+            (Job::Idle, None) => space().into(),
         };
-        let update = column![heading("3. Update"), actions, force, status].spacing(10);
-
-        let log = scrollable(
-            column(
-                self.log
-                    .iter()
-                    .map(|l| text(l).font(Font::MONOSPACE).size(13).into()),
-            )
-            .spacing(2),
-        )
-        .height(Length::Fill)
-        .anchor_bottom();
+        let update = column![heading("3. Update"), actions, status].spacing(10);
 
         container(
             column![
@@ -372,8 +538,6 @@ impl App {
                 device,
                 rule::horizontal(1),
                 update,
-                rule::horizontal(1),
-                log
             ]
             .spacing(16),
         )
@@ -386,31 +550,52 @@ fn heading(s: &str) -> Element<'_, Message> {
     text(s).size(20).into()
 }
 
-/// The probe or flash flow, run on a worker thread.
-fn run_job(
+/// Progress and diagnostics go to stderr, for when the GUI is started
+/// from a terminal.
+fn note(line: String) {
+    eprintln!("{line}");
+}
+
+/// "/dev/sg3" -> "sg3", for log lines.
+fn short(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+/// Identify one device, then wait with the connection open until told to
+/// flash (or until the GUI forgets the device, which closes the channel).
+fn device_worker(
     pkg: &Package,
-    target: Target,
     path: &Path,
-    op: Op,
-    force: bool,
-    emit: &mut dyn FnMut(WorkerEvent),
-) -> anyhow::Result<String> {
-    let mut conn = updater::connect(pkg, target, path, false, &mut |m| {
-        emit(WorkerEvent::Log(m.to_string()))
-    })?;
-    if op == Op::Probe {
-        return Ok(format!(
-            "Device check passed (product ID {}). Nothing was written. \
-             Unplug the device and power it off to leave update mode.",
-            conn.status.pid.as_deref().unwrap_or("unknown")
-        ));
+    tx: fmpsc::UnboundedSender<WorkerEvent>,
+    flash_rx: mpsc::Receiver<()>,
+) {
+    let emit = |e: WorkerEvent| {
+        let _ = tx.unbounded_send(e);
+    };
+    let mut conn = match updater::identify(pkg, path, &mut |m| emit(WorkerEvent::Log(m.into()))) {
+        Ok(c) => c,
+        Err(e) => return emit(WorkerEvent::IdentifyFailed(format!("{e:#}"))),
+    };
+    emit(WorkerEvent::Identified {
+        target: conn.target,
+        pid: conn.status.pid.clone().unwrap_or_default(),
+        flash_kib: conn.flash.flash_size / 1024,
+    });
+    if flash_rx.recv().is_err() {
+        return;
     }
-    if let Some(w) = conn.check_product(force)? {
-        emit(WorkerEvent::Log(format!("Warning: {w}")));
-    }
+    let r = flash(&mut conn, &emit).map_err(|e| format!("{e:#}"));
+    emit(WorkerEvent::Done(r));
+}
+
+fn flash(conn: &mut Connection, emit: &dyn Fn(WorkerEvent)) -> anyhow::Result<String> {
+    // identify() already matched the product ID to the target; check again.
+    conn.check_product(false)?;
     let plan = conn.plan()?;
     emit(WorkerEvent::Log(format!(
-        "Writing {} ({} bytes, for {})…",
+        "writing {} ({} bytes, for {})",
         plan.image_name,
         plan.data.len(),
         plan.pid
@@ -418,11 +603,12 @@ fn run_job(
     conn.write(&plan, &mut |done, total| {
         emit(WorkerEvent::Progress(done, total))
     })?;
+    let what = conn.target;
     Ok(match conn.restart() {
-        Ok(_) => "Update complete. The device is restarting into the new firmware.".into(),
+        Ok(_) => format!("{what} updated. It is restarting into the new firmware."),
         Err(e) => format!(
-            "Update complete, but the restart command failed ({e:#}). \
-             Unplug the device and power it on normally."
+            "{what} updated, but the restart command failed ({e:#}). \
+             Unplug it and power it on normally."
         ),
     })
 }
