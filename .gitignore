@@ -1,0 +1,15 @@
+# Rust build output
+/target/
+
+# Official CRKD updaters and anything extracted from them: vendor firmware,
+# not ours to redistribute.
+*.exe
+*.ufw
+/extracted/
+
+# Editor / OS clutter
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/
