@@ -3,6 +3,7 @@ name = "crkd-gui"
 description = "Graphical firmware updater for CRKD guitar controllers"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "crkd-updater-gui"

@@ -137,3 +137,11 @@ As a safety check, the device's product ID must be one the official app accepts 
 ## Limitations
 
 - Only the br23 / AC695x loader is wired up, which is the chip both images target.
+
+## License
+
+Copyright (C) 2026 the crkd-updater contributors.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE) for the full text.
+
+This license covers this project's code only. The firmware and RAM loaders it extracts from the official CRKD updater belong to their owners and are not covered by it.
