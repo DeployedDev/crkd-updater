@@ -210,6 +210,10 @@ Tests named `exe_*` check against CRKD's official updaters. To run them, place `
 
 To make a release, set the version in the workspace `Cargo.toml`, then push a matching tag: `git tag -m "crkd-updater 0.1.0" v0.1.0 && git push origin v0.1.0`. `.github/workflows/release.yml` builds the binaries on Ubuntu 22.04, so they run on most current distributions, and attaches them with a `SHA256SUMS` file to a draft release. Review the draft on GitHub, then publish it.
 
+## AI Disclaimer
+
+LLMs were used to study the official updater and packet dumps, as well as write the unit tests, some of the code, and this README.
+
 ## License
 
 Copyright (C) 2026 the crkd-updater contributors.
