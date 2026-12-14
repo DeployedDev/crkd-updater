@@ -429,6 +429,7 @@ fn backup(pkg: &Package, a: &DeviceArgs, out: &std::path::Path, exact: bool) -> 
         .map_err(|e| anyhow::anyhow!("creating {}: {e}", out.display()))?;
     f.write_all(&data)?;
     f.sync_all()?;
+    give_to_sudo_user(&f);
     println!(
         "Sectors: {} identical to the updater's firmware, {} blank, {} read two bytes at a time.",
         sum.image,
@@ -450,6 +451,15 @@ fn backup(pkg: &Package, a: &DeviceArgs, out: &std::path::Path, exact: bool) -> 
     );
     println!("\nNothing was written to the device. {LOADER_NOTE}");
     Ok(())
+}
+
+/// Under sudo, hand a file we created to the user who ran sudo, so the
+/// owner-only backup is not left readable by root alone. Best effort.
+fn give_to_sudo_user(f: &std::fs::File) {
+    let id = |name| std::env::var(name).ok()?.parse::<u32>().ok();
+    if let (Some(uid), Some(gid)) = (id("SUDO_UID"), id("SUDO_GID")) {
+        let _ = std::os::unix::fs::fchown(f, Some(uid), Some(gid));
+    }
 }
 
 fn selftest(pkg: &Package, a: &DeviceArgs, yes: bool) -> Result<()> {

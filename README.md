@@ -1,6 +1,6 @@
 # CRKD Guitar Firmware Updater for Linux
 
-> This is a fork of [anpage/crkd-updater](https://github.com/anpage/crkd-updater). It adds read-only `verify` and `backup` commands, a `selftest`, product-ID lists read from the updater, and more retries. The additions have not yet been run on hardware; see [Reading the flash back](#reading-the-flash-back-cratescrkd-coresrcreadbackrs).
+> This is a fork of [anpage/crkd-updater](https://github.com/anpage/crkd-updater). It adds read-only `verify` and `backup` commands, a `selftest`, product-ID lists read from the updater, and more retries. `verify` and `backup` have been run on a real guitar; `selftest` and the retry changes have not. See [Reading the flash back](#reading-the-flash-back-cratescrkd-coresrcreadbackrs).
 
 Updates the firmware of the CRKD Multi-platform guitar controller and its wireless receiver from Linux, with a graphical or a command-line tool. It doesn't include any firmware, but extracts it from the official Windows installers.
 
@@ -199,7 +199,7 @@ On a Multi-platform guitar with the v3.3 firmware, the flash holds data outside 
 
 There is no `restore` command yet.
 
-The method was worked out and run on a real Multi-platform guitar with a separate tool. The Rust commands here are tested against a simulated device only; they have not yet been run on hardware.
+`verify` and `backup` have been run on a real Multi-platform guitar with the v3.3 firmware: `verify` reported a match, and the backup was byte-identical to one made independently with a separate tool using the same method. `selftest` has not yet been run on hardware in this tool; the same steps were, with that separate tool.
 
 ### Identifying devices in the GUI
 
