@@ -11,6 +11,7 @@ pub mod hjz;
 pub mod hjz_proto;
 pub mod jl;
 pub mod proto;
+pub mod readback;
 pub mod scsi;
 pub mod updater;
 

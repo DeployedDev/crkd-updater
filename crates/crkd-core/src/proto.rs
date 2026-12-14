@@ -15,7 +15,10 @@ const OP_CMD: u8 = 0xfc;
 
 const AES_KEY: &[u8; 16] = b"jielikeji2010ipo";
 const CTX_MAGIC: u32 = 0x2020_1124;
-const RETRIES: usize = 3;
+/// Attempts per command. The vendor DLL uses 20.
+const RETRIES: usize = 20;
+/// Attempts at an erase whose blank check fails.
+const ERASE_TRIES: usize = 3;
 
 fn random<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
@@ -363,7 +366,9 @@ impl Device {
 
     // --- Flash commands -----------------------------------------------------
 
-    fn flash_crc(&mut self, addr: u32, len: u32) -> Result<u16> {
+    /// CRC-16 the device computes over `len` bytes of flash at `addr`
+    /// (FC 13). Reads only.
+    pub fn flash_crc(&mut self, addr: u32, len: u32) -> Result<u16> {
         let r = self.cmd16(Self::cdb(OP_CMD, 0x13, addr, len as u16))?;
         Ok(u16::from_be_bytes([r[2], r[3]]))
     }
@@ -374,10 +379,51 @@ impl Device {
             0x100 => 0x42,
             _ => bail!("unsupported erase size {size:#x}"),
         };
-        self.cmd16(Self::cdb(OP_WRITE, sub, addr, 0))?;
         let blank = crc16(&vec![0xffu8; size as usize]);
-        let got = self.flash_crc(addr, size)?;
-        ensure!(got == blank, "erase verify failed at {addr:#x}");
+        for _ in 0..ERASE_TRIES {
+            self.cmd16(Self::cdb(OP_WRITE, sub, addr, 0))?;
+            if self.flash_crc(addr, size)? == blank {
+                return Ok(());
+            }
+        }
+        bail!("erase verify failed at {addr:#x}")
+    }
+
+    /// Exercise erase, write and CRC read-back on one sector, which must be
+    /// blank and outside the firmware: erase it, write 0x40 bytes and
+    /// verify, erase, write a full sector and verify, then erase it again.
+    /// `log` receives one line per step. The sector is left blank on
+    /// success; on failure an erase is still attempted.
+    pub fn exercise_sector(
+        &mut self,
+        addr: u32,
+        info: &FlashInfo,
+        log: &mut dyn FnMut(&str),
+    ) -> Result<()> {
+        ensure!(
+            addr.is_multiple_of(0x1000) && addr + 0x1000 <= info.flash_size,
+            "bad test sector {addr:#x}"
+        );
+        let twice = info.flash_id == 0x0085_4012;
+        let data: Vec<u8> = (0..0x1000u32)
+            .map(|i| (i.wrapping_mul(0x9e37) >> 5) as u8)
+            .collect();
+        let r = (|| -> Result<()> {
+            for n in [0x40usize, 0x1000] {
+                self.erase(addr, 0x1000)?;
+                self.flash_write(addr, &data[..n], twice)?;
+                ensure!(
+                    self.flash_crc(addr, n as u32)? == crc16(&data[..n]),
+                    "{n:#x}-byte write did not read back correctly"
+                );
+                log(&format!("erase, {n:#x}-byte write, CRC verify: ok"));
+            }
+            Ok(())
+        })();
+        let cleanup = self.erase(addr, 0x1000);
+        r?;
+        cleanup.context("erasing the test sector again")?;
+        log("test sector erased again");
         Ok(())
     }
 

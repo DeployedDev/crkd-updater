@@ -2,6 +2,7 @@
 
 use crate::firmware::{Package, Ufw, loader_for_chip};
 use crate::proto::{Device, DeviceStatus, FlashInfo};
+use crate::readback::{self, BackupSummary};
 use crate::scsi::ScsiDevice;
 use anyhow::{Context, Result, bail, ensure};
 use std::fmt;
@@ -101,7 +102,9 @@ pub const NECK_UPDATE_STEPS: &[&str] = &[
 pub const NECK_UPDATE_NOTE: &str =
     "CRKD also recommends recalibrating the guitar in your games afterwards.";
 
-/// Which target a firmware container is for, judged by its product ID.
+/// Which target a firmware container is for, judged by its product ID
+/// against the built-in lists only. Prefer [`Package::target_of`], which
+/// also knows the lists in the updater itself.
 pub fn target_of(ufw: &Ufw) -> Option<Target> {
     let pid = ufw.product_id();
     Target::ALL
@@ -116,11 +119,43 @@ pub fn load_exe(path: &Path) -> Result<Package> {
 }
 
 impl Package {
+    /// Device product IDs the official updater accepts for a target: the
+    /// built-in list, plus every list in this updater that shares an ID
+    /// with it. Product IDs change between firmware releases, so a newer
+    /// updater's list names IDs this tool has never seen, alongside the
+    /// ones it has.
+    pub fn allowed_pids(&self, t: Target) -> Vec<String> {
+        let mut out: Vec<String> = t.allowed_pids().iter().map(|p| p.to_string()).collect();
+        for list in &self.pid_lists {
+            if list.iter().any(|p| t.allowed_pids().contains(&p.as_str())) {
+                for p in list {
+                    if !out.contains(p) {
+                        out.push(p.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The target whose firmware the official updater accepts for a device
+    /// reporting this product ID.
+    pub fn target_from_pid(&self, pid: &str) -> Option<Target> {
+        Target::ALL
+            .into_iter()
+            .find(|t| self.allowed_pids(*t).iter().any(|p| p == pid))
+    }
+
+    /// Which target a firmware container is for, judged by its product ID.
+    pub fn target_of(&self, ufw: &Ufw) -> Option<Target> {
+        self.target_from_pid(&ufw.product_id())
+    }
+
     /// The firmware container for a target.
     pub fn firmware_for(&self, t: Target) -> Result<&Ufw> {
         self.ufws
             .iter()
-            .find(|u| target_of(u) == Some(t))
+            .find(|u| self.target_of(u) == Some(t))
             .with_context(|| format!("this updater contains no {} firmware", t.name()))
     }
 
@@ -129,7 +164,8 @@ impl Package {
     pub fn extract_to(&self, out: &Path) -> Result<()> {
         std::fs::create_dir_all(out)?;
         for (i, u) in self.ufws.iter().enumerate() {
-            let name = target_of(u)
+            let name = self
+                .target_of(u)
                 .map(|t| t.name().to_string())
                 .unwrap_or(format!("fw{i}"));
             let dir = out.join(&name);
@@ -157,6 +193,8 @@ pub struct Connection<'a> {
     pub ufw: &'a Ufw,
     pub status: DeviceStatus,
     pub flash: FlashInfo,
+    /// Device product IDs the official updater accepts for this firmware.
+    pub allowed_pids: Vec<String>,
 }
 
 /// What [`Connection::write`] will put on the device.
@@ -184,6 +222,7 @@ pub fn connect<'a>(
         ufw,
         status,
         flash,
+        allowed_pids: pkg.allowed_pids(target),
     })
 }
 
@@ -210,7 +249,8 @@ pub fn identify<'a>(
         .pid
         .clone()
         .context("the device reports no product ID (blank flash?), so its type is unknown")?;
-    let target = Target::from_pid(&pid)
+    let target = pkg
+        .target_from_pid(&pid)
         .with_context(|| format!("product ID {pid} is not a device this updater supports"))?;
     let ufw = pkg.firmware_for(target)?;
     Ok(Connection {
@@ -219,6 +259,7 @@ pub fn identify<'a>(
         ufw,
         status,
         flash,
+        allowed_pids: pkg.allowed_pids(target),
     })
 }
 
@@ -303,9 +344,9 @@ impl Connection<'_> {
     /// accepts for this firmware. With `force`, a mismatch is returned as a
     /// warning instead of an error.
     pub fn check_product(&self, force: bool) -> Result<Option<String>> {
-        let allowed = self.target.allowed_pids();
+        let allowed = &self.allowed_pids;
         match self.status.pid.as_deref() {
-            Some(p) if allowed.contains(&p) => Ok(None),
+            Some(p) if allowed.iter().any(|a| a == p) => Ok(None),
             other if force => Ok(Some(format!(
                 "device product ID {other:?} is not in {allowed:?}; continuing anyway"
             ))),
@@ -342,9 +383,104 @@ impl Connection<'_> {
         self.dev.write_image(&plan.data, &self.flash, progress)
     }
 
+    /// Compare the device's flash with the image in `plan`, without
+    /// writing. Returns the address ranges (start, end) that differ; empty
+    /// means the device holds exactly this firmware.
+    pub fn verify(
+        &mut self,
+        plan: &Plan,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<Vec<(u32, u32)>> {
+        let dev = &mut self.dev;
+        readback::compare(&plan.data, &mut |a, n| dev.flash_crc(a, n), progress)
+    }
+
+    /// Reconstruct the device's whole flash, without writing; see
+    /// [`readback::reconstruct`]. `expected` is the image the device is
+    /// thought to hold (may be empty); sectors that match it, and blank
+    /// ones, are confirmed by checksum instead of being read pair by pair.
+    pub fn backup(
+        &mut self,
+        expected: &[u8],
+        exact: bool,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<(Vec<u8>, BackupSummary)> {
+        let dev = &mut self.dev;
+        readback::reconstruct(
+            self.flash.flash_size,
+            expected,
+            exact,
+            &mut |a, n| dev.flash_crc(a, n),
+            progress,
+        )
+    }
+
+    /// Exercise erase, write and CRC read-back on one blank sector above
+    /// the firmware in `plan`, leaving it blank again. Writes flash, but
+    /// only that sector. Returns its address.
+    pub fn selftest(&mut self, plan: &Plan, log: &mut dyn FnMut(&str)) -> Result<u32> {
+        let dev = &mut self.dev;
+        let addr = readback::find_blank_sector(
+            plan.data.len() as u32,
+            self.flash.flash_size,
+            &mut |a, n| dev.flash_crc(a, n),
+        )?
+        .context("no blank sector outside the firmware to test on")?;
+        log(&format!("test sector: {addr:#x}"));
+        self.dev.exercise_sector(addr, &self.flash, log)?;
+        Ok(addr)
+    }
+
     /// Restart the device into its firmware. `Ok(false)` means the device
     /// left the bus before replying, which is the usual way it restarts.
     pub fn restart(&mut self) -> Result<bool> {
         self.dev.reset(2000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::firmware::find_pid_lists;
+
+    fn package(lists: Vec<Vec<String>>) -> Package {
+        Package {
+            ufws: Vec::new(),
+            loaders: Vec::new(),
+            pid_lists: lists,
+        }
+    }
+
+    #[test]
+    fn pid_lists_are_found_in_packed_strings() {
+        let exe = b"\0junk P26_14F5_001HP26_15A6_001H\0\0 JTA_5DL09_001D\0 x_P26_ P2_14F5_001H";
+        assert_eq!(
+            find_pid_lists(exe),
+            vec![vec![
+                "P26_14F5_001H".to_string(),
+                "P26_15A6_001H".to_string()
+            ]]
+        );
+        assert!(find_pid_lists(b"P26_14F5_001H alone").is_empty());
+    }
+
+    #[test]
+    fn a_newer_updaters_list_extends_the_builtin_one() {
+        let old = package(Vec::new());
+        assert_eq!(old.target_from_pid("P26_13F4_001H"), Some(Target::Guitar));
+        assert_eq!(old.target_from_pid("JTA_5DL09_001D"), Some(Target::Dongle));
+        assert_eq!(old.target_from_pid("P26_15A6_001H"), None);
+
+        let new = package(find_pid_lists(b"P26_14F5_001HP26_15A6_001H"));
+        assert_eq!(new.target_from_pid("P26_15A6_001H"), Some(Target::Guitar));
+        assert_eq!(new.target_from_pid("P20_4A05_001H"), Some(Target::Guitar));
+        assert!(
+            !new.allowed_pids(Target::Dongle)
+                .contains(&"P26_15A6_001H".to_string())
+        );
+
+        // A list of unrelated IDs is not attached to any target.
+        let other = package(find_pid_lists(b"XYZ_0000_001AXYZ_0001_001A"));
+        assert_eq!(other.target_from_pid("XYZ_0000_001A"), None);
     }
 }

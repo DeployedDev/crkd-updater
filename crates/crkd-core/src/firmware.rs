@@ -531,6 +531,47 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 pub struct Package {
     pub ufws: Vec<Ufw>,
     pub loaders: Vec<Loader>,
+    /// Lists of device product IDs found in the updater: for each product,
+    /// the IDs the official app accepts its firmware for.
+    pub pid_lists: Vec<Vec<String>>,
+}
+
+/// Length of a product ID such as `P26_14F5_001H` or `JTA_5DL09_001D` at
+/// the start of `b`, if there is one.
+fn product_id_len(b: &[u8]) -> Option<usize> {
+    let up = |c: &u8| c.is_ascii_uppercase();
+    let alnum = |c: &u8| c.is_ascii_uppercase() || c.is_ascii_digit();
+    if !(b.len() >= 13 && up(&b[0]) && alnum(&b[1]) && alnum(&b[2]) && b[3] == b'_') {
+        return None;
+    }
+    let mid = b[4..].iter().take(6).take_while(|c| alnum(c)).count();
+    if !(4..=5).contains(&mid) {
+        return None;
+    }
+    let t = &b[4 + mid..];
+    (t.len() >= 5 && t[0] == b'_' && t[1..4].iter().all(u8::is_ascii_digit) && up(&t[4]))
+        .then_some(4 + mid + 5)
+}
+
+/// Find the lists of accepted product IDs in an updater executable. The app
+/// stores each list as IDs packed back to back; a run of two or more is
+/// taken as one list.
+pub fn find_pid_lists(data: &[u8]) -> Vec<Vec<String>> {
+    let mut lists = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        let mut run = Vec::new();
+        let mut j = i;
+        while let Some(n) = product_id_len(&data[j..]) {
+            run.push(String::from_utf8_lossy(&data[j..j + n]).into_owned());
+            j += n;
+        }
+        if run.len() >= 2 {
+            lists.push(run);
+        }
+        i = j.max(i + 1);
+    }
+    lists
 }
 
 impl Package {
@@ -566,7 +607,11 @@ impl Package {
         if loaders.is_empty() {
             bail!("could not find the embedded JieLi upgrade DLL / loaders");
         }
-        Ok(Package { ufws, loaders })
+        Ok(Package {
+            ufws,
+            loaders,
+            pid_lists: find_pid_lists(data),
+        })
     }
 
     pub fn loader(&self, id: u32) -> Option<&Loader> {

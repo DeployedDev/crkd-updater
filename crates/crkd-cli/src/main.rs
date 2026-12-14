@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use crkd_core::firmware::loader_for_chip;
 use crkd_core::hjz::HjzPackage;
-use crkd_core::updater::{self, Connection, Target, target_of};
+use crkd_core::updater::{self, Connection, Target};
 use crkd_core::{Package, jl, scsi};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -90,6 +90,16 @@ fn load(exe: &std::path::Path) -> Result<Loaded> {
     }
 }
 
+/// Load a Multi-platform updater, for a command the console guitars lack.
+fn multi(exe: &std::path::Path, command: &str) -> Result<Package> {
+    match load(exe)? {
+        Loaded::Multi(pkg) => Ok(pkg),
+        Loaded::Console(_) => {
+            bail!("`{command}` is only available for the Multi-platform guitar and its receiver")
+        }
+    }
+}
+
 /// Print the fret neck update steps (after a guitar update).
 fn print_neck_steps() {
     println!("\n{}:", updater::NECK_UPDATE_TITLE);
@@ -122,6 +132,32 @@ enum Cmd {
     /// Connect to a device in update mode and print what it reports.
     /// Read-only: nothing is erased or written to flash.
     Probe(DeviceArgs),
+    /// Compare the firmware on a device with the one in the updater.
+    /// Read-only: nothing is erased or written to flash.
+    Verify(DeviceArgs),
+    /// Save the device's whole flash, including the settings stored outside
+    /// the firmware, to a file. Read-only: nothing is erased or written.
+    Backup {
+        #[command(flatten)]
+        dev: DeviceArgs,
+        /// File to write. Must not exist yet.
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Read every sector two bytes at a time, instead of confirming
+        /// blank sectors and sectors identical to the updater's firmware by
+        /// checksum. Much slower.
+        #[arg(long)]
+        exact: bool,
+    },
+    /// Check that erasing, writing and verifying work on this device, using
+    /// one blank sector outside the firmware, which is left blank again.
+    Selftest {
+        #[command(flatten)]
+        dev: DeviceArgs,
+        /// Don't ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Flash the firmware to a device in update mode.
     Flash {
         #[command(flatten)]
@@ -144,7 +180,7 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    if matches!(cli.cmd, Cmd::Probe(_) | Cmd::Flash { .. }) {
+    if !matches!(cli.cmd, Cmd::Info { .. } | Cmd::Extract { .. }) {
         eprintln!("Note: {NOTICE}\n");
     }
     match cli.cmd {
@@ -172,6 +208,9 @@ fn run(cli: Cli) -> Result<()> {
             println!("unplug it (and power it off) to return to normal operation.");
             Ok(())
         }
+        Cmd::Verify(a) => verify(&multi(&a.exe, "verify")?, &a),
+        Cmd::Backup { dev: a, out, exact } => backup(&multi(&a.exe, "backup")?, &a, &out, exact),
+        Cmd::Selftest { dev: a, yes } => selftest(&multi(&a.exe, "selftest")?, &a, yes),
         Cmd::Flash { dev: a, yes, force } => match load(&a.exe)? {
             Loaded::Multi(pkg) => flash(&pkg, &a, yes, force),
             Loaded::Console(pkg) => console::flash(&pkg, &a, yes),
@@ -181,7 +220,7 @@ fn run(cli: Cli) -> Result<()> {
 
 fn info(pkg: &Package) -> Result<()> {
     for (i, u) in pkg.ufws.iter().enumerate() {
-        let t = target_of(u).map(|t| t.name()).unwrap_or("unknown");
+        let t = pkg.target_of(u).map(|t| t.name()).unwrap_or("unknown");
         println!(
             "Firmware #{i} ({t}): chip {}, {} bytes at file offset {:#x}, built for {}",
             u.chip,
@@ -319,5 +358,115 @@ fn flash(pkg: &Package, a: &DeviceArgs, yes: bool, force: bool) -> Result<()> {
     if conn.target == Target::Guitar {
         print_neck_steps();
     }
+    Ok(())
+}
+
+const LOADER_NOTE: &str = "The device is now running the RAM loader: unplug it (and power it off) \
+                           to return to normal operation.";
+
+/// A progress callback that prints `label` and a percentage.
+fn percent(label: &'static str) -> impl FnMut(u32, u32) {
+    let mut last = u32::MAX;
+    move |done, total| {
+        let pct = (done as u64 * 100 / total.max(1) as u64) as u32;
+        if pct != last {
+            last = pct;
+            print!("\r{label}... {pct:3}%");
+            let _ = std::io::stdout().flush();
+        }
+    }
+}
+
+fn verify(pkg: &Package, a: &DeviceArgs) -> Result<()> {
+    let mut conn = connect(pkg, a)?;
+    if let Some(w) = conn.check_product(true)? {
+        println!("WARNING: {w}");
+    }
+    let plan = conn.plan()?;
+    let bad = conn.verify(&plan, &mut percent("Comparing"))?;
+    println!();
+    if bad.is_empty() {
+        println!(
+            "MATCH: the device holds exactly {} ({} bytes, {}).",
+            plan.image_name,
+            plan.data.len(),
+            plan.pid
+        );
+    } else {
+        let bytes: u32 = bad.iter().map(|(s, e)| e - s).sum();
+        println!(
+            "DIFFERENT: {bytes} of {} bytes, in {} range(s), differ from {} ({}):",
+            plan.data.len(),
+            bad.len(),
+            plan.image_name,
+            plan.pid
+        );
+        for (s, e) in &bad {
+            println!("  {s:#08x}..{e:#08x}");
+        }
+        println!("This is expected if the device runs another firmware version.");
+    }
+    println!("\nNothing was written. {LOADER_NOTE}");
+    Ok(())
+}
+
+fn backup(pkg: &Package, a: &DeviceArgs, out: &std::path::Path, exact: bool) -> Result<()> {
+    if out.exists() {
+        bail!("{} already exists; not overwriting it", out.display());
+    }
+    let mut conn = connect(pkg, a)?;
+    // The firmware the device is expected to hold only speeds things up;
+    // every sector is checked against the device either way.
+    let expected = conn.plan().map(|p| p.data).unwrap_or_default();
+    let (data, sum) = conn.backup(&expected, exact, &mut percent("Reading"))?;
+    println!();
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(out)
+        .map_err(|e| anyhow::anyhow!("creating {}: {e}", out.display()))?;
+    f.write_all(&data)?;
+    f.sync_all()?;
+    println!(
+        "Sectors: {} identical to the updater's firmware, {} blank, {} read two bytes at a time.",
+        sum.image,
+        sum.blank,
+        sum.read.len()
+    );
+    if !exact && !sum.read.is_empty() {
+        let list: Vec<String> = sum.read.iter().map(|a| format!("{a:#x}")).collect();
+        println!(
+            "Data that is not part of the firmware (settings, or another firmware version) \
+             is at: {}",
+            list.join(", ")
+        );
+    }
+    println!(
+        "Backup complete: {} bytes written to {}.",
+        data.len(),
+        out.display()
+    );
+    println!("\nNothing was written to the device. {LOADER_NOTE}");
+    Ok(())
+}
+
+fn selftest(pkg: &Package, a: &DeviceArgs, yes: bool) -> Result<()> {
+    let mut conn = connect(pkg, a)?;
+    if let Some(w) = conn.check_product(true)? {
+        println!("WARNING: {w}");
+    }
+    let plan = conn.plan()?;
+    println!(
+        "This erases and writes one blank 4 KiB sector outside the firmware, then erases it \
+         again. The firmware and the device's settings are not touched."
+    );
+    if !yes && !confirm("Run the test now? [y/N] ")? {
+        bail!("aborted; nothing was written");
+    }
+    conn.selftest(&plan, &mut |m| println!("{m}"))?;
+    println!("Self-test passed: erase, write and verify work on this device.");
+    println!("\n{LOADER_NOTE}");
     Ok(())
 }

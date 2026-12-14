@@ -1,5 +1,7 @@
 # CRKD Guitar Firmware Updater for Linux
 
+> This is a fork of [anpage/crkd-updater](https://github.com/anpage/crkd-updater). It adds read-only `verify` and `backup` commands, a `selftest`, product-ID lists read from the updater, and more retries. The additions have not yet been run on hardware; see [Reading the flash back](#reading-the-flash-back-cratescrkd-coresrcreadbackrs).
+
 Updates the firmware of the CRKD Multi-platform guitar controller and its wireless receiver from Linux, with a graphical or a command-line tool. It doesn't include any firmware, but extracts it from the official Windows installers.
 
 The PlayStation and Xbox guitars have experimental, untested support in the command-line tool only; see [PlayStation and Xbox guitars](#playstation-and-xbox-guitars-experimental-untested).
@@ -66,19 +68,28 @@ The GUI identifies each device it detects and offers to update the one you selec
 ./crkd-updater extract crkd-guitar-multi-updater-v3.3.exe -o out
 # connect and read status
 ./crkd-updater probe   crkd-guitar-multi-updater-v3.3.exe
+# compare the device's firmware with the updater's; writes nothing
+./crkd-updater verify  crkd-guitar-multi-updater-v3.3.exe
+# save the whole flash, settings included, to a file; writes nothing
+./crkd-updater backup  crkd-guitar-multi-updater-v3.3.exe -o guitar-flash.bin
+# try erase/write/verify on one blank sector outside the firmware
+./crkd-updater selftest crkd-guitar-multi-updater-v3.3.exe
 # update the guitar
 ./crkd-updater flash   crkd-guitar-multi-updater-v3.3.exe
 # update the wireless receiver
 ./crkd-updater flash   crkd-guitar-multi-updater-v3.3.exe --target dongle
 ```
 
-Options (`--yes` and `--force` apply to `flash` only):
+`verify`, `backup` and `selftest` take `--target dongle` like `flash`, and are for the Multi-platform guitar and its receiver only.
+
+Options (`--force` applies to `flash` only, `--yes` to `flash` and `selftest`):
 
 - `--device`: specify a device (e.g. `/dev/sg2`)
 - `--wait <s>`: how long to wait for the device to appear (default 120 s).
 - `-v`: print every command sent.
 - `--yes`: skip the confirmation prompt.
 - `--force`: skip the product-ID check.
+- `--exact` (`backup` only): read every sector two bytes at a time; see [Reading the flash back](#reading-the-flash-back-cratescrkd-coresrcreadbackrs).
 
 ### After updating a guitar
 
@@ -163,7 +174,7 @@ The tool talks to the device with vendor SCSI commands over SG_IO, as the DLL do
 5. **Write**
    1. Back up the header to `0x1000`.
    2. Erase sector 0 first.
-   3. Erase the rest with `FB 01` (4 KiB) or `FB 42` (256 B). Each erase is checked by CRC with `FC 13`.
+   3. Erase the rest with `FB 01` (4 KiB) or `FB 42` (256 B). Each erase is checked by CRC with `FC 13`, and repeated up to three times if the check fails.
    4. Write with `FB 04` from the end of the image down to `0x2000`.
    5. Write sectors 0 and 1 last.
    6. Verify every 4 KiB with `FC 13`. On a mismatch, repeat the whole write (up to 5 retries).
@@ -173,6 +184,22 @@ As a safety check, the device's product ID must be one the official app accepts 
 
 - Guitar: `P20_4A05_001H`, `P26_0DF0_001H`, `P26_T010_001H`, `P26_13F4_001H`, `P26_14F5_001H`
 - Receiver: `JTA_5DL09_001D`
+
+Product IDs change between firmware releases. Besides this built-in list, the tool reads the lists stored in the updater `.exe` itself (IDs packed back to back), and adds any list that shares an ID with a built-in one. A newer updater whose firmware has a new ID should therefore work without a code change, as long as it stores its list the same way.
+
+### Reading the flash back (`crates/crkd-core/src/readback.rs`)
+
+The RAM loader has no flash read command: `FD 05`, which other JieLi loaders provide, is refused with "invalid field in CDB", and so is the `FC 09` read-out unlock. But `FC 13` returns the CRC-16 of any region, however small, and the CRC-16 of a two-byte region identifies those two bytes. The read-only commands are built on that:
+
+- `verify` compares each 4 KiB of the prepared image with the device's CRC and lists the ranges that differ.
+- `backup` reconstructs the whole flash. A sector that is blank, or identical to the updater's firmware, is confirmed with 17 checksums (the sector and each of its 256-byte pages) and taken from that data. Any other sector is read two bytes at a time, 2048 queries. Every sector is then checked against the device's CRC of the whole sector. `--exact` reads every sector pair by pair, about 525,000 queries for a 1 MiB flash.
+- `selftest` picks the highest blank sector above the firmware (never the last sector of the flash), erases it, writes 0x40 bytes and verifies, erases, writes a full sector and verifies, and erases it again.
+
+On a Multi-platform guitar with the v3.3 firmware, the flash holds data outside the firmware image in three sectors, `0xe2000`, `0xe3000` and `0xfa000`; presumably settings, pairing or calibration. `flash` does not touch them, and they are not in any updater, so a backup is the only copy.
+
+There is no `restore` command yet.
+
+The method was worked out and run on a real Multi-platform guitar with a separate tool. The Rust commands here are tested against a simulated device only; they have not yet been run on hardware.
 
 ### Identifying devices in the GUI
 
@@ -196,7 +223,7 @@ Only the JieLi br23 (AC695x) RAM loader is wired up, which is the chip both Mult
 
 The project is a Cargo workspace with three crates:
 
-- `crates/crkd-core`: the library. Firmware extraction, ciphers, the SCSI transport, the protocol, and a high-level `updater` module (`connect` → `check_product` → `plan` → `write` → `restart`) that both front ends use.
+- `crates/crkd-core`: the library. Firmware extraction, ciphers, the SCSI transport, the protocol, flash read-back, and a high-level `updater` module (`connect` → `check_product` → `plan` → `write` → `restart`, plus `verify`, `backup` and `selftest`) that both front ends use.
 - `crates/crkd-cli`: the command-line tool, `crkd-updater`.
 - `crates/crkd-gui`: a graphical updater built with iced, `crkd-updater-gui`.
 
